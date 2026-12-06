@@ -76,9 +76,24 @@ mod tests {
     #[test]
     fn device_states_and_platforms_are_snake_case() {
         assert_eq!(
-            serde_json::to_string(&(DeviceState::Pending, DevicePlatform::Macos))
-                .expect("serialize"),
-            r#"["pending","macos"]"#
+            serde_json::to_string(&(
+                DeviceState::Pending,
+                DevicePlatform::Macos,
+                DeviceApp::Compute
+            ))
+            .expect("serialize"),
+            r#"["pending","macos","compute"]"#
         );
+        assert_eq!(DeviceApp::Compute.as_str(), "compute");
+    }
+
+    #[test]
+    fn internal_session_check_debug_hides_token() {
+        let req = InternalSessionCheck {
+            token: "secret-bearer-token-value".into(),
+        };
+        let formatted = format!("{req:?}");
+        assert!(!formatted.contains("secret-bearer-token-value"));
+        assert!(formatted.contains("(hidden)"));
     }
 }

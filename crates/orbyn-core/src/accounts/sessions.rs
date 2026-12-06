@@ -4,11 +4,13 @@
 //! nothing about stored tokens.
 
 use super::{
-    AccountError, Accounts, AuditAction, Client, DeviceState, NewSession, Result, Session,
+    AccountError, Accounts, App, AuditAction, Client, DeviceState, NewSession, Result, Session,
+    public_keys,
 };
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use chrono::{DateTime, Utc};
+use orbyn_crypto::DevicePublic;
 use sha2::{Digest, Sha256};
 use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
@@ -55,18 +57,45 @@ pub(super) async fn issue(
     })
 }
 
+/// A valid session and its device's keys/label, from [`Accounts::check_session_with_device`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CheckedSession {
+    pub id: Uuid,
+    pub account_id: Uuid,
+    pub device_id: Uuid,
+    pub device_state: DeviceState,
+    pub app: Option<App>,
+    pub keys: DevicePublic,
+}
+
+#[derive(sqlx::FromRow)]
+struct CheckedSessionRow {
+    id: Uuid,
+    account_id: Uuid,
+    device_id: Uuid,
+    state: String,
+    app: Option<String>,
+    signing_key: Vec<u8>,
+    agreement_key: Vec<u8>,
+}
+
+fn decode_token_digest(token: &str) -> Result<[u8; 32]> {
+    let bytes = Zeroizing::new(
+        URL_SAFE_NO_PAD
+            .decode(token.trim())
+            .map_err(|_| AccountError::Unauthorized)?,
+    );
+    if bytes.len() != 32 {
+        return Err(AccountError::Unauthorized);
+    }
+    Ok(digest(&bytes))
+}
+
 impl Accounts {
     /// The session for a bearer token, if it is live and its device is not
     /// removed. Each use moves the expiry on, up to the hard limit.
     pub async fn authenticate(&self, token: &str) -> Result<Session> {
-        let bytes = Zeroizing::new(
-            URL_SAFE_NO_PAD
-                .decode(token.trim())
-                .map_err(|_| AccountError::Unauthorized)?,
-        );
-        if bytes.len() != 32 {
-            return Err(AccountError::Unauthorized);
-        }
+        let token_digest = decode_token_digest(token)?;
         let row: Option<(Uuid, Uuid, Uuid, String)> = sqlx::query_as(
             "UPDATE sessions s
              SET last_seen_at = now(),
@@ -76,7 +105,7 @@ impl Accounts {
                AND d.id = s.device_id AND d.state <> 'removed'
              RETURNING s.id, s.account_id, s.device_id, d.state",
         )
-        .bind(digest(&bytes).as_slice())
+        .bind(token_digest.as_slice())
         .bind(SESSION_IDLE_DAYS)
         .fetch_optional(&self.pool)
         .await?;
@@ -92,21 +121,14 @@ impl Accounts {
     /// Like [`Accounts::authenticate`] but read-only: it neither extends the
     /// session nor writes anything, for checks repeated on an open connection.
     pub async fn check_session(&self, token: &str) -> Result<Session> {
-        let bytes = Zeroizing::new(
-            URL_SAFE_NO_PAD
-                .decode(token.trim())
-                .map_err(|_| AccountError::Unauthorized)?,
-        );
-        if bytes.len() != 32 {
-            return Err(AccountError::Unauthorized);
-        }
+        let token_digest = decode_token_digest(token)?;
         let row: Option<(Uuid, Uuid, Uuid, String)> = sqlx::query_as(
             "SELECT s.id, s.account_id, s.device_id, d.state
              FROM sessions s JOIN devices d ON d.id = s.device_id
              WHERE s.token_digest = $1 AND s.revoked_at IS NULL AND s.expires_at > now()
                AND d.state <> 'removed'",
         )
-        .bind(digest(&bytes).as_slice())
+        .bind(token_digest.as_slice())
         .fetch_optional(&self.pool)
         .await?;
         let (id, account_id, device_id, state) = row.ok_or(AccountError::Unauthorized)?;
@@ -115,6 +137,30 @@ impl Accounts {
             account_id,
             device_id,
             device_state: DeviceState::parse(&state)?,
+        })
+    }
+
+    /// Read-only session and device verification for internal sibling services.
+    /// Does not extend `expires_at` or update `last_seen_at`.
+    pub async fn check_session_with_device(&self, token: &str) -> Result<CheckedSession> {
+        let token_digest = decode_token_digest(token)?;
+        let row: CheckedSessionRow = sqlx::query_as(
+            "SELECT s.id, s.account_id, s.device_id, d.state, d.app, d.signing_key, d.agreement_key
+             FROM sessions s JOIN devices d ON d.id = s.device_id
+             WHERE s.token_digest = $1 AND s.revoked_at IS NULL AND s.expires_at > now()
+               AND d.state <> 'removed'",
+        )
+        .bind(token_digest.as_slice())
+        .fetch_optional(&self.pool)
+        .await?
+        .ok_or(AccountError::Unauthorized)?;
+        Ok(CheckedSession {
+            id: row.id,
+            account_id: row.account_id,
+            device_id: row.device_id,
+            device_state: DeviceState::parse(&row.state)?,
+            app: App::parse_opt(row.app.as_deref())?,
+            keys: public_keys(&row.signing_key, &row.agreement_key)?,
         })
     }
 

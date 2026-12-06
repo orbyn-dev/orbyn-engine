@@ -285,21 +285,23 @@ pub(super) fn wire_platform(p: accounts::Platform) -> wire::DevicePlatform {
     }
 }
 
-pub(super) fn app(a: wire::DeviceApp) -> accounts::App {
+pub(crate) fn app(a: wire::DeviceApp) -> accounts::App {
     match a {
         wire::DeviceApp::Planner => accounts::App::Planner,
         wire::DeviceApp::Engineering => accounts::App::Engineering,
+        wire::DeviceApp::Compute => accounts::App::Compute,
     }
 }
 
-pub(super) fn wire_app(a: accounts::App) -> wire::DeviceApp {
+pub(crate) fn wire_app(a: accounts::App) -> wire::DeviceApp {
     match a {
         accounts::App::Planner => wire::DeviceApp::Planner,
         accounts::App::Engineering => wire::DeviceApp::Engineering,
+        accounts::App::Compute => wire::DeviceApp::Compute,
     }
 }
 
-pub(super) fn wire_state(s: accounts::DeviceState) -> wire::DeviceState {
+pub(crate) fn wire_state(s: accounts::DeviceState) -> wire::DeviceState {
     match s {
         accounts::DeviceState::Pending => wire::DeviceState::Pending,
         accounts::DeviceState::Trusted => wire::DeviceState::Trusted,
