@@ -13,6 +13,7 @@ use orbyn_auth_client::{
 pub enum App {
     Planner,
     Engineering,
+    Compute,
 }
 
 impl App {
@@ -20,6 +21,7 @@ impl App {
         match self {
             Self::Planner => "planner",
             Self::Engineering => "engineering",
+            Self::Compute => "compute",
         }
     }
 
@@ -27,6 +29,7 @@ impl App {
         Ok(match text {
             "planner" => Self::Planner,
             "engineering" => Self::Engineering,
+            "compute" => Self::Compute,
             _ => return Err(AccountError::Internal),
         })
     }

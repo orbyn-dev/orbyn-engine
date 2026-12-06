@@ -12,7 +12,7 @@ use orbyn_device_client::{
     MemoryStore, Notice, NoticeConfig, Password, SignInOutcome, SignUpRequest, SyncState,
     SystemClock,
 };
-use orbyn_server::{AppState, Readiness, router};
+use orbyn_server::{AppState, Readiness, internal_router, router};
 use orbyn_store::{Hub, Store};
 use orbyn_sync::Fields;
 use serde_json::{Value, json};
@@ -57,6 +57,7 @@ async fn code_sent_to(pool: &orbyn_core::sqlx::PgPool, email: &str) -> String {
 struct Server {
     db: Database,
     base: String,
+    internal_app: axum::Router,
 }
 
 impl Server {
@@ -90,6 +91,7 @@ impl Server {
         let state = AppState::new(Arc::new(Up))
             .with_accounts(accounts)
             .with_store(store);
+        let internal_app = internal_router(state.clone(), Some("internal-secret".to_owned()));
         let app = router(state, &[]);
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
@@ -100,6 +102,7 @@ impl Server {
         Self {
             db,
             base: format!("http://{address}"),
+            internal_app,
         }
     }
 
@@ -1022,4 +1025,89 @@ async fn check_invite_tells_a_good_code_from_a_used_an_expired_and_an_unknown_on
         other.check_invite(&made[2].code).await.err(),
         Some(DeviceError::InviteInvalid)
     );
+}
+
+#[tokio::test]
+#[ignore = "needs DATABASE_URL"]
+async fn compute_device_registers_and_internal_session_check_is_read_only() {
+    use axum::body::{Body, to_bytes};
+    use axum::http::{Request, StatusCode};
+    use tower::ServiceExt;
+
+    let server = Server::start().await;
+    let email = email();
+    let compute = DeviceClient::new(
+        HttpApi::new(&server.base).expect("loopback"),
+        MemoryStore::new(),
+        SystemClock,
+        ClientConfig {
+            device_name: "Build Box".to_owned(),
+            platform: wire::DevicePlatform::Linux,
+            app: Some(wire::DeviceApp::Compute),
+        },
+    );
+    sign_up(&server, &compute, &email).await;
+    let identity = compute.store().load().expect("store").expect("identity");
+    let token = token_of(&compute);
+
+    let before: (chrono::DateTime<chrono::Utc>, chrono::DateTime<chrono::Utc>) =
+        orbyn_core::sqlx::query_as(
+            "SELECT last_seen_at, expires_at FROM sessions WHERE device_id = $1",
+        )
+        .bind(Uuid::parse_str(&identity.device_id).expect("uuid"))
+        .fetch_one(server.db.pool())
+        .await
+        .expect("session row");
+
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    let req = Request::post("/internal/v1/sessions/check")
+        .header("content-type", "application/json")
+        .header("x-orbyn-internal-token", "internal-secret")
+        .body(Body::from(
+            serde_json::to_string(&wire::InternalSessionCheck {
+                token: token.clone(),
+            })
+            .expect("json"),
+        ))
+        .expect("request");
+    let resp = server
+        .internal_app
+        .clone()
+        .oneshot(req)
+        .await
+        .expect("response");
+    assert_eq!(resp.status(), StatusCode::OK);
+    let bytes = to_bytes(resp.into_body(), 16 * 1024).await.expect("body");
+    let checked: wire::InternalSessionChecked = serde_json::from_slice(&bytes).expect("checked");
+    assert_eq!(checked.account_id, identity.account_id);
+    assert_eq!(checked.device_id, identity.device_id);
+    assert_eq!(checked.device_state, wire::DeviceState::Trusted);
+    assert_eq!(checked.app, Some(wire::DeviceApp::Compute));
+
+    let after: (chrono::DateTime<chrono::Utc>, chrono::DateTime<chrono::Utc>) =
+        orbyn_core::sqlx::query_as(
+            "SELECT last_seen_at, expires_at FROM sessions WHERE device_id = $1",
+        )
+        .bind(Uuid::parse_str(&identity.device_id).expect("uuid"))
+        .fetch_one(server.db.pool())
+        .await
+        .expect("session row");
+    assert_eq!(after, before, "internal check must not extend session");
+
+    compute.sign_out(false).await.expect("sign out");
+    let req = Request::post("/internal/v1/sessions/check")
+        .header("content-type", "application/json")
+        .header("x-orbyn-internal-token", "internal-secret")
+        .body(Body::from(
+            serde_json::to_string(&wire::InternalSessionCheck { token }).expect("json"),
+        ))
+        .expect("request");
+    let resp = server
+        .internal_app
+        .clone()
+        .oneshot(req)
+        .await
+        .expect("response");
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
 }

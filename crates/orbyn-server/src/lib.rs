@@ -3,8 +3,11 @@
 
 mod accounts;
 mod feeds;
+mod internal;
 mod keychain;
 mod records;
+
+pub use internal::router as internal_router;
 
 use axum::extract::{DefaultBodyLimit, State};
 use axum::http::{HeaderName, HeaderValue, Method, StatusCode, header};
@@ -306,6 +309,24 @@ mod tests {
         let (status, body) = call(false, "/ready").await;
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(body["code"], "database_unavailable");
+    }
+
+    #[tokio::test]
+    async fn public_router_does_not_expose_internal_session_check() {
+        let app = router(
+            AppState::new(Arc::new(Fixed(true))),
+            &["http://localhost:5173".into()],
+        );
+        let response = app
+            .oneshot(
+                Request::post("/internal/v1/sessions/check")
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"token":"dummy"}"#))
+                    .expect("request"),
+            )
+            .await
+            .expect("response");
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
     }
 
     #[tokio::test]

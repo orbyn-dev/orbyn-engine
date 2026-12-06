@@ -40,6 +40,7 @@ impl DevicePlatform {
 pub enum DeviceApp {
     Planner,
     Engineering,
+    Compute,
 }
 
 impl DeviceApp {
@@ -48,6 +49,7 @@ impl DeviceApp {
         match self {
             Self::Planner => "planner",
             Self::Engineering => "engineering",
+            Self::Compute => "compute",
         }
     }
 }
@@ -437,4 +439,31 @@ pub struct AccountStatus {
 pub struct PushTokenRequest {
     pub provider: String,
     pub token: String,
+}
+
+/// `POST /internal/v1/sessions/check`: read-only session verification for trusted
+/// internal services on the private network (never routed publicly).
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InternalSessionCheck {
+    pub token: String,
+}
+
+impl std::fmt::Debug for InternalSessionCheck {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("InternalSessionCheck")
+            .field("token", &"(hidden)")
+            .finish()
+    }
+}
+
+/// The answer to `POST /internal/v1/sessions/check`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InternalSessionChecked {
+    pub account_id: String,
+    pub device_id: String,
+    pub device_state: DeviceState,
+    #[serde(default)]
+    pub app: Option<DeviceApp>,
+    pub signing_key: String,
+    pub agreement_key: String,
 }

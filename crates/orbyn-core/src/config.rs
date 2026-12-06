@@ -70,6 +70,11 @@ pub struct Config {
     /// The key service this process asks for service keys and tells to retire them: the server and
     /// the worker alike. All three settings or none. Without them nothing is escrowed.
     pub key_service: Option<KeyServiceSettings>,
+    /// Optional private listener for internal sibling services (`ORBYN_INTERNAL_ADDR`).
+    /// Never exposed publicly or through Cloudflare Tunnel.
+    pub internal_bind: Option<SocketAddr>,
+    /// Optional shared bearer secret checked on `internal_bind` (`ORBYN_INTERNAL_TOKEN`).
+    pub internal_token: Option<String>,
 }
 
 /// How to reach the key service's internal API over mutual TLS.
@@ -122,6 +127,11 @@ impl std::fmt::Debug for Config {
             .field("mail_log_codes", &self.mail_log_codes)
             .field("signup", &self.signup)
             .field("key_service", &self.key_service.as_ref().map(|k| &k.url))
+            .field("internal_bind", &self.internal_bind)
+            .field(
+                "internal_token",
+                &self.internal_token.as_ref().map(|_| "(hidden)"),
+            )
             .finish()
     }
 }
@@ -132,6 +142,10 @@ pub enum ConfigError {
     MissingDatabaseUrl,
     #[error("ORBYN_BIND is not an address and port, such as 0.0.0.0:8080")]
     InvalidBind,
+    #[error("ORBYN_INTERNAL_ADDR is not an address and port, such as 127.0.0.1:8082")]
+    InvalidInternalBind,
+    #[error("ORBYN_INTERNAL_TOKEN is set, but ORBYN_INTERNAL_ADDR isn't")]
+    InternalTokenWithoutAddr,
     #[error("ORBYN_PURGE_AFTER_DAYS is not a whole number of days from 1 to 3650")]
     InvalidRetention,
     #[error("ORBYN_MAX_UPLOADS_IN_FLIGHT is not a whole number from 1 to 1000")]
@@ -356,6 +370,14 @@ impl Config {
                 return Err(ConfigError::LogCodesNeedsAuthSetup);
             }
         }
+        let internal_bind = match optional("ORBYN_INTERNAL_ADDR") {
+            None => None,
+            Some(text) => Some(text.parse().map_err(|_| ConfigError::InvalidInternalBind)?),
+        };
+        let internal_token = optional("ORBYN_INTERNAL_TOKEN");
+        if internal_token.is_some() && internal_bind.is_none() {
+            return Err(ConfigError::InternalTokenWithoutAddr);
+        }
         Ok(Self {
             database_url,
             bind,
@@ -374,6 +396,8 @@ impl Config {
             smtp_ca_file,
             signup,
             key_service,
+            internal_bind,
+            internal_token,
         })
     }
 }
@@ -928,5 +952,44 @@ mod tests {
         assert_eq!(production_host(["https://account-staging.orbyn.dev"]), None);
         assert_eq!(production_host([""]), None);
         assert_eq!(production_host(Vec::<&str>::new()), None);
+    }
+
+    #[test]
+    fn internal_listener_settings_are_validated_and_token_redacted() {
+        let base = [("DATABASE_URL", "postgres://x")];
+        let none = Config::from_lookup(lookup(&base)).expect("defaults");
+        assert_eq!(none.internal_bind, None);
+        assert_eq!(none.internal_token, None);
+
+        assert_eq!(
+            Config::from_lookup(lookup(&[
+                ("DATABASE_URL", "postgres://x"),
+                ("ORBYN_INTERNAL_ADDR", "not-an-addr"),
+            ]))
+            .err(),
+            Some(ConfigError::InvalidInternalBind)
+        );
+        assert_eq!(
+            Config::from_lookup(lookup(&[
+                ("DATABASE_URL", "postgres://x"),
+                ("ORBYN_INTERNAL_TOKEN", "secret-token"),
+            ]))
+            .err(),
+            Some(ConfigError::InternalTokenWithoutAddr)
+        );
+
+        let configured = Config::from_lookup(lookup(&[
+            ("DATABASE_URL", "postgres://x"),
+            ("ORBYN_INTERNAL_ADDR", "127.0.0.1:8082"),
+            ("ORBYN_INTERNAL_TOKEN", "super-secret-internal-token"),
+        ]))
+        .expect("configured");
+        assert_eq!(
+            configured.internal_bind,
+            Some("127.0.0.1:8082".parse().expect("socket addr"))
+        );
+        let debug = format!("{configured:?}");
+        assert!(!debug.contains("super-secret-internal-token"));
+        assert!(debug.contains("(hidden)"));
     }
 }

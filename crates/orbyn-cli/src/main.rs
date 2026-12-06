@@ -250,16 +250,64 @@ async fn serve(config: Config) -> Result<(), String> {
             .map_err(|_| "ORBYN_CLIENT_IP_HEADER is not a header name".to_owned())?;
         state = state.with_client_ip_header(header);
     }
-    let app = orbyn_server::router(state, &config.allowed_origins)
-        .into_make_service_with_connect_info::<std::net::SocketAddr>();
     let listener = tokio::net::TcpListener::bind(config.bind)
         .await
         .map_err(|e| e.to_string())?;
-    tracing::info!(address = %config.bind, "serving");
-    axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown_signal())
+    let Some(internal_addr) = config.internal_bind else {
+        let app = orbyn_server::router(state, &config.allowed_origins)
+            .into_make_service_with_connect_info::<std::net::SocketAddr>();
+        tracing::info!(address = %config.bind, "serving");
+        return axum::serve(listener, app)
+            .with_graceful_shutdown(shutdown_signal())
+            .await
+            .map_err(|e| e.to_string());
+    };
+    let internal_listener = tokio::net::TcpListener::bind(internal_addr)
         .await
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    let app = orbyn_server::router(state.clone(), &config.allowed_origins)
+        .into_make_service_with_connect_info::<std::net::SocketAddr>();
+    let internal_app = orbyn_server::internal_router(state, config.internal_token.clone())
+        .into_make_service_with_connect_info::<std::net::SocketAddr>();
+    tracing::info!(address = %config.bind, "serving");
+    tracing::info!(address = %internal_addr, "serving internal");
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+    let mut public_rx = shutdown_rx.clone();
+    let mut internal_rx = shutdown_rx;
+    let public_server = std::future::IntoFuture::into_future(
+        axum::serve(listener, app).with_graceful_shutdown(async move {
+            let _ = public_rx.wait_for(|done| *done).await;
+        }),
+    );
+    let internal_server = std::future::IntoFuture::into_future(
+        axum::serve(internal_listener, internal_app).with_graceful_shutdown(async move {
+            let _ = internal_rx.wait_for(|done| *done).await;
+        }),
+    );
+    tokio::pin!(public_server);
+    tokio::pin!(internal_server);
+    tokio::select! {
+        () = shutdown_signal() => {
+            let _ = shutdown_tx.send(true);
+            let (public_res, internal_res) = tokio::join!(public_server, internal_server);
+            public_res.map_err(|e| e.to_string())?;
+            internal_res.map_err(|e| e.to_string())
+        }
+        public_res = &mut public_server => {
+            let _ = shutdown_tx.send(true);
+            let internal_res = internal_server.await;
+            public_res.map_err(|e| e.to_string())?;
+            internal_res.map_err(|e| e.to_string())?;
+            Err("the public server stopped before a shutdown signal".to_owned())
+        }
+        internal_res = &mut internal_server => {
+            let _ = shutdown_tx.send(true);
+            let public_res = public_server.await;
+            internal_res.map_err(|e| e.to_string())?;
+            public_res.map_err(|e| e.to_string())?;
+            Err("the internal server stopped before a shutdown signal".to_owned())
+        }
+    }
 }
 
 /// The loud start-up warning of `ORBYN_MAIL=log-codes`, written by the server and the worker alike.

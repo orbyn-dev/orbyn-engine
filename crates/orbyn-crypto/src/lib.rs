@@ -369,6 +369,15 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     bool::from(a.ct_eq(b))
 }
 
+/// Compares two variable-length secrets via their SHA-256 digests so neither
+/// byte values nor the expected length leak through an early length return.
+pub fn constant_time_secret_eq(a: &[u8], b: &[u8]) -> bool {
+    use sha2::Digest;
+    let da: Zeroizing<[u8; 32]> = Zeroizing::new(Sha256::digest(a).into());
+    let db: Zeroizing<[u8; 32]> = Zeroizing::new(Sha256::digest(b).into());
+    constant_time_eq(da.as_slice(), db.as_slice())
+}
+
 /// Crockford base32 without the letters I, L, O and U, so a code reads aloud cleanly.
 const ALPHABET: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 
@@ -672,5 +681,14 @@ mod tests {
         );
         assert_eq!(format!("{:?}", RecoveryKey::generate()?), "RecoveryKey(..)");
         Ok(())
+    }
+
+    #[test]
+    fn constant_time_secret_eq_handles_equal_and_different_lengths() {
+        assert!(constant_time_secret_eq(b"secret-token", b"secret-token"));
+        assert!(constant_time_secret_eq(b"", b""));
+        assert!(!constant_time_secret_eq(b"secret-token", b"secret-tokeN"));
+        assert!(!constant_time_secret_eq(b"secret-token", b"short"));
+        assert!(!constant_time_secret_eq(b"short", b"secret-token"));
     }
 }

@@ -6,4 +6,4 @@
  * so the server checks the device itself claimed it, and the device list shows it. A device that
  * sends no label signs the earlier messages and has none.
  */
-export type DeviceApp = "planner" | "engineering";
+export type DeviceApp = "planner" | "engineering" | "compute";

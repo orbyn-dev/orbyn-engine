@@ -43,6 +43,7 @@ pub use limits::{Limit, Limits};
 pub use push_tokens::PUSH_TOKEN_DAYS;
 pub use second_factor::{ManageProof, TotpEnrolment};
 pub use secrets::{AuthSecrets, SecretsError};
+pub use sessions::CheckedSession;
 
 use chrono::{DateTime, Utc};
 use orbyn_auth_client::opaque_ke::{
