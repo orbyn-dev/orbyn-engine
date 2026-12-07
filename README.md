@@ -29,6 +29,7 @@ Product-line documentation lives in [orbyn-doc](https://github.com/orbyn-dev/orb
 - `scripts/`: `local.sh`, `deploy-staging.sh`, and structure, licence, migration, title and commit-trailer check scripts.
 - `docs/`:
   - [architecture.md](docs/architecture.md): the contract. Its rules change in the same commit as the code.
+  - [deployment.md](docs/deployment.md): end-to-end deployment guide for local, staging (`api-staging.orbyn.dev`), and production (`api.orbyn.dev`).
   - [local.md](docs/local.md) and [staging.md](docs/staging.md): running the local and staging stacks.
   - [device-client.md](docs/device-client.md) and [engineering.md](docs/engineering.md): the native device client and Engineering settings sync.
   - [key-service.md](docs/key-service.md), [key-service-3c.md](docs/key-service-3c.md) and [key-service-recovery.md](docs/key-service-recovery.md): Standard protection, the transparency log, witness and recovery contract.
@@ -49,6 +50,10 @@ curl http://127.0.0.1:8080/health
 
 For `cargo test` with the Postgres tests: `docker compose up -d postgres`, then
 `DATABASE_URL=postgres://orbyn@127.0.0.1:5432/orbyn cargo test --workspace -- --include-ignored`.
+
+## Deployment
+
+See [docs/deployment.md](docs/deployment.md) for the end-to-end deployment guide (environments, `.env.staging` reference, production overrides, Cloudflare Tunnel, private networking, backups, rollback, and health checks). Stack-specific details live in [docs/local.md](docs/local.md) and [docs/staging.md](docs/staging.md); cross-repo product-line deployment docs live in [orbyn-doc](https://github.com/orbyn-dev/orbyn-doc).
 
 ## Checks
 

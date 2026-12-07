@@ -1,6 +1,6 @@
 # Staging for the invite-only beta
 
-One Docker host (the Windows test server, under Git Bash) runs the engine, and a Cloudflare tunnel brings in `api-staging.orbyn.dev` (and `log-staging.orbyn.dev` with the `smoke` profile). The web apps (`account`, `planner`, `compute`, `engineer`) run in their own stacks; the legacy `planner` service in `compose.staging.yaml` is off by default (`profiles: [planner]`) and opt-in via `./scripts/deploy-staging.sh --planner`. No port is open: everything is published on `127.0.0.1` only.
+One Docker host (the Windows test server, under Git Bash) runs the engine, and a Cloudflare tunnel brings in `api-staging.orbyn.dev` (and `log-staging.orbyn.dev` with the `smoke` profile). For the end-to-end deployment guide covering local, staging and production, see [deployment.md](deployment.md). The web apps (`account`, `planner`, `compute`, `engineer`) run in their own stacks; the legacy `planner` service in `compose.staging.yaml` is off by default (`profiles: [planner]`) and opt-in via `./scripts/deploy-staging.sh --planner`. No port is open: everything is published on `127.0.0.1` only.
 
 **Needs before the beta works end to end:** invite-only sign-up (`ORBYN_SIGNUP`, `orbyn invite`) and the staging mail mode (`ORBYN_MAIL=log-codes`), both merged into the engine; and the key service's head publisher (`#75`), merged into `main`. If you use the optional `--planner` profile, check out `orbyn-planner` next to this repository. Real email before any tester is invited is a gate (see [Email codes](#email-codes)).
 
