@@ -9,6 +9,8 @@ The device sync engine. It keeps a device's cache of records per zone, encrypts 
 | `apply` | Incoming pages, merges, quarantine and refetch handling |
 | `keys` | Zone keys, rotation, envelopes to trusted devices and escrow to the service key |
 | `crypt` | Record sealing and delete proofs |
+| `described` | Device name, platform and app descriptor signed at sign-in |
+| `held_key` | Verified service key and log head kept in the snapshot |
 | `pairing` | Device approvals |
 | `planner` | Planner-record projection |
 | `protection` | Protection settings and their verified head |

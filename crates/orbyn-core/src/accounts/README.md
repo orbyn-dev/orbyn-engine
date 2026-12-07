@@ -10,8 +10,9 @@ second factor, invites, limits, deletion and push tokens.
 | `service` | Account construction and shared request-context helpers |
 | `register` | The OPAQUE sign-up steps and the pending sign-up record |
 | `login` | The OPAQUE sign-in exchange, sessions and trusted-device checks |
-| `sessions` | Session tokens and revocation |
+| `sessions` | Session tokens, revocation and read-only session verification (`check_session_with_device`) without extending expiry |
 | `devices` | Device registration, the device list and approvals |
+| `device_app` | Signed device app label (`planner`, `engineering`, `compute`) parsing and validation |
 | `second_factor` | TOTP enrolment, confirmation, disabling and sign-in |
 | `totp` | The TOTP primitive and its sealed secret |
 | `invites` | Invite codes for the beta |

@@ -1,6 +1,6 @@
 # Standard account recovery: the contract
 
-**Design, not built.** It settles what [key-service.md](key-service.md) (Recovery, step 5 of *Order of work*) leaves open, against what is built since: the internal API, the public log API, service envelopes (8a to 8c), and the Advanced switch. Read key-service.md first; this note does not repeat the state machine, the 72-hour rule or the device trust rules, and changes them only where it says so. Decisions made by Products Research for the owner are marked **Decided** and listed at the end; what is still open is marked **Open**.
+**Design, not built.** It settles what [key-service.md](key-service.md) (Recovery, step 5 of *Order of work*) leaves open, against what is built since: the internal API, the public log API, service envelopes (8a to 8e, including client verification and Standard-only escrow with snapshot persistence), and the Advanced switch. Read key-service.md first; this note does not repeat the state machine, the 72-hour rule or the device trust rules, and changes them only where it says so. Decisions made by Products Research for the owner are marked **Decided** and listed at the end; what is still open is marked **Open**.
 
 ## What is built, and what this adds
 
@@ -12,13 +12,13 @@
 | Service envelopes stored by the record server, never opened | **Opening them**, the one new power |
 | Audit is a `tracing` line on the `audit` target (`TracingAudit`) | An off-machine sink |
 
-The service key is **P-256**, not the X25519 key key-service.md still names in places; the recovered device receives zone keys sealed with the device suite (`wrap_key`), as the doc says.
+The service key is **P-256** (see [key-service.md](key-service.md)); the recovered device receives zone keys sealed with the device suite (`wrap_key`), as the doc says.
 
 ## The opening endpoint
 
 Opening is the only place Orbyn reads a person's keys, so it is one endpoint with one purpose.
 
-- **`POST /internal/v1/recoveries/{id}/finish`**, mutual TLS, allowed identity `orbyn-server` only (the per-endpoint identity rule of key-service-4.md applies: a CA-signed certificate for another client gets 403 and changes nothing).
+- **`POST /internal/v1/recoveries/{id}/finish`**, mutual TLS, allowed identity `orbyn-server` only (the per-endpoint identity rule of [key-service-3c.md](key-service-3c.md) applies: a CA-signed certificate for another client gets 403 and changes nothing).
 - **It does not take "open this envelope".** It takes the recovery id, and the record server then supplies, in pages of 100, the account's service envelopes (`zone`, `key_id`, `envelope`, `statement_hash`) and the account's trusted devices. The key service already holds the recovery (the starting device and its keys, recorded at the start), so the caller cannot name a different recipient.
 - **The key service decides, not the record server.** It refuses (`recovery_not_ready`) unless its own store shows `ready`: the start's first cosigned head at least 72 hours older than the newest cosigned head (the witness's signed time), no cancel in its log, a witness configured, **an audit sink that is not the tracing one** (below), and the account's service key not retired. The claim `ready` to `finishing` is a compare-and-set.
 - **What an envelope must be.** Each must open under *this account's* service key and the label `orbyn/zone-key/v1` with the account, the zone and the key id the page states. A record server that sends another account's envelope, a wrong zone or key id, or a forged one gets that item refused, and the call counts failures: more than 5 in a recovery ends it `cancelled` and raises an audit alert. A record server that **omits** envelopes can only make the recovery incomplete (availability); the page set is checked against a count the record server states at the start and the log records.
@@ -90,7 +90,7 @@ The email and screens for these are not designed. Every string marked TODO-desig
 - **Advanced:** a recovery for an Advanced account is refused (`recovery_unavailable`), since no copy exists. The signed setting decides, not a record-server flag. If the setting is Standard but the key service says the key is retired (Advanced then Standard without 8c-2), the answer is the same: **recovery needs 8c-2**.
 - **Password change (the #74 flow, see the password-change contract):** the same minimum device-trust age of 1 hour applies to a password change; other sessions end on a `change`; a recovery finish ends the removed devices' sessions too, and the recovered device must rotate every zone key before uploading, as key-service.md says.
 - **Protection chain:** a finish makes no setting. The recovered device pins the service recovery approval as its anchor and signs nothing about the level until it has verified the chain from a device it trusts.
-- **Log kinds:** start 3, cancel 4, finish 5 (key-service-4.md reserved 3 to 5 for recovery and the identity map; the identity map takes the next free numbers).
+- **Log kinds:** start 3, cancel 4, finish 5 ([key-service-3c.md](key-service-3c.md) reserved 3 to 5 for recovery and the identity map; the identity map takes the next free numbers).
 - **Migrations:** key service store only: `recoveries` (id, account map key, device id and keys, state, started_head, email_proven_at, finished_at) with an append-only guard like `service_keys`; the record server gets a pointer row (`account_recoveries`: recovery id, device, state as last told) and the email proof code (**Decided:** the same 8 characters as sign-up, from the 30-symbol alphabet, shown grouped, 30 minutes, 5 tries; kept as a keyed digest, not derived).
 
 ## Tests the implementation must carry
@@ -101,7 +101,7 @@ The email and screens for these are not designed. Every string marked TODO-desig
 - A cancel from a device that never signed an envelope is refused; from the starting device accepted.
 - The record server's certificate for another endpoint, and a CA-signed certificate for another client, get 403 on every recovery endpoint.
 - An email-alone scenario test: with the mailbox but no session, no call changes any state.
-- The key service has no route that opens outside `finish`, listed by a test as in key-service-4.md.
+- The key service has no route that opens outside `finish`, listed by a test as in [key-service-3c.md](key-service-3c.md).
 
 ## Decisions
 
@@ -114,7 +114,7 @@ The email and screens for these are not designed. Every string marked TODO-desig
 5. **A second email-proven start while one waits** keeps `recovery_in_progress`; nothing supersedes it.
 6. **A start a trusted device cancelled still counts** toward the 3 in 30 days. An owner who then loses every device within the window waits.
 7. **Minimum device-trust age of 1 hour** for who may cancel a recovery and for a password change. The device that started a recovery may cancel its own. An account's very first device is exempt for a password change. The owner is told of every password change.
-8. **Order:** after 8d (the client verifier) and 8e (client wrapping and backfill), since a device that cannot verify the log cannot show the notice that makes the 72 hours mean anything. This PR stays design-only until both land.
+8. **Order:** after 8d (the client verifier) and 8e (client wrapping and backfill); both have landed (`8a` to `8e` are built), while recovery itself remains design-only.
 
 **Open:**
 

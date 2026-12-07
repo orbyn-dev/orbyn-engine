@@ -2,11 +2,11 @@
 
 `orbyn-device-client` is the native, async client a desktop app uses to be a device of an Orbyn account. It is built on the IO-free primitives (`orbyn-auth-client`, `orbyn-crypto`, `orbyn-contracts`; later `orbyn-client` and `orbyn-sync`) and adds what they leave out: the call sequence, the transport and typed errors. MIT OR Apache-2.0, and it depends on no app: the Engineering app links it, never the other way. The Planner's web app does the same sequence in TypeScript on `orbyn-wasm`.
 
-It ships in three pull requests:
+It shipped in three pull requests (all merged on `main`, with follow-ups `#132`–`#138` covering single-crate re-exports, `check_invite`, redirect tests and no-proxy hardening):
 
-1. **Sign-up and sign-in** (merged). The design, the crate skeleton and sign-up, sign-in, the re-login and sign-out.
-2. **Sync** (this document's second half). Push and pull per zone, zone keys in and out, the notices stream and the status watch.
-3. **Approval and the label.** The `app` label bound into the signed register and login messages (merged), the description bound into the approval (merged), and the client API for approval digits, approve and deny, `devices()` and `remove_device` (this document's last section).
+1. **Sign-up and sign-in** (`#126`, merged on `main`). The design, the crate skeleton and sign-up, sign-in, the re-login and sign-out.
+2. **Sync** (`#127`, merged on `main`; this document's second half). Push and pull per zone, zone keys in and out, the notices stream and the status watch.
+3. **Approval and the label** (`#128`, `#129` and `#130`, merged on `main`; this document's last section). The `app` label bound into the signed register and login messages, the description bound into the approval, and the client API for approval digits, approve and deny, `devices()` and `remove_device`.
 
 ## What the host supplies
 
@@ -16,7 +16,7 @@ It ships in three pull requests:
 | Secrets | `KeyStore` | `load`, `save`, `clear` of one `StoredIdentity`. The OS keychain in the app; `MemoryStore` in tests. |
 | Time | `Clock` | Unix seconds, so a test fixes the time a trusted start is signed at. `SystemClock` is the real one. |
 
-`DeviceClient<A, S, C>` holds the three and a `ClientConfig` (the device's name, platform and optional `app` label). With an `app`, the sign-up and sign-in signatures are the v2 messages, which cover the trimmed name, the platform and the app; the client sends the trimmed name so the server verifies the same bytes. Without one it signs the v1 messages.
+`DeviceClient<A, S, C>` holds the three and a `ClientConfig` (the device's name, platform and optional `app` label). Current `DeviceApp` values are `planner`, `engineering` and `compute` (`#163`). With an `app`, the sign-up and sign-in signatures are the v2 messages, which cover the trimmed name, the platform and the app; the client sends the trimmed name so the server verifies the same bytes. Without one it signs the v1 messages.
 
 ### What the key store holds, and what it does not
 

@@ -2,7 +2,7 @@
 
 One Docker host (the Windows test server, under Git Bash) runs the engine and the planner's web app, and a Cloudflare tunnel brings in `api-staging.orbyn.dev` and `account-staging.orbyn.dev`. No port is open: everything is published on `127.0.0.1` only.
 
-**Needs before the beta works end to end:** invite-only sign-up (`ORBYN_SIGNUP`, `orbyn invite`) and the staging mail mode (`ORBYN_MAIL=log-codes`), both merged into the engine; and the planner's web image (orbyn-planner `chore/web-image`, merged), checked out next to this repository. Not yet on main: the key service's head publisher, so the smoke step that checks heads and cosignatures waits for it. Real email before any tester is invited is a gate (see [Email codes](#email-codes)).
+**Needs before the beta works end to end:** invite-only sign-up (`ORBYN_SIGNUP`, `orbyn invite`) and the staging mail mode (`ORBYN_MAIL=log-codes`), both merged into the engine; the key service's head publisher (`#75`), merged into `main`; and the planner's web image (orbyn-planner `chore/web-image`, merged), checked out next to this repository. Real email before any tester is invited is a gate (see [Email codes](#email-codes)).
 
 ## What runs
 
@@ -27,7 +27,7 @@ orbyn.dev uses `127.0.0.1:8080` on the same host, which is why these ports diffe
 | `ORBYN_ENV` | `staging` |
 | `ORBYN_SIGNUP` | `invite` |
 
-Everything else (`ORBYN_DATABASE_POOL_SIZE`, `ORBYN_PURGE_AFTER_DAYS`, the upload caps) keeps its default. Do not set `ORBYN_SMTP_URL` while `ORBYN_MAIL=log-codes`.
+Everything else (`ORBYN_DATABASE_POOL_SIZE`, `ORBYN_PURGE_AFTER_DAYS`, the upload caps) keeps its default. Do not set `ORBYN_SMTP_URL` while `ORBYN_MAIL=log-codes`. Sibling services on the private network such as Orbyn Compute can optionally use `ORBYN_INTERNAL_ADDR` (and `ORBYN_INTERNAL_TOKEN`); keep this internal listener private and never route it through `cloudflared`.
 
 ## Cloudflare (Anh)
 
@@ -129,7 +129,7 @@ The record names above follow Resend's documentation for a root domain with the 
 
 ## Smoke: key service
 
-Optional and separate from the beta. `./scripts/deploy-staging.sh --smoke` builds `docker/keyservice.Dockerfile`, makes the certificates, a SoftHSM token and the witness keys (one-shot `ks-setup`), migrates the key service's own database, and starts the key service and two witnesses. SoftHSM is software: do not use this for real keys. Heads are published and cosigned only with the head publisher (engine PR 75) merged; until then the key service ignores the witness settings.
+Optional and separate from the beta. `./scripts/deploy-staging.sh --smoke` builds `docker/keyservice.Dockerfile`, makes the certificates, a SoftHSM token and the witness keys (one-shot `ks-setup`), migrates the key service's own database, and starts the key service and two witnesses. SoftHSM is software: do not use this for real keys. The head publisher (`#75`) is merged and runs inside `orbyn-keyservice serve` whenever witness settings are configured.
 
 ```sh
 ks="dc --profile smoke exec keyservice curl -sS -w '\n%{http_code}\n' --cacert /pki/ca.pem --cert /pki/client.pem --key /pki/client.key"

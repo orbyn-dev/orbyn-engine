@@ -1,6 +1,6 @@
 # Key service, step 3c: the binary, the log and the witness
 
-A design note for review before any code. It plans what [key-service.md](key-service.md) calls "its own deployment, store, … the transparency log", on top of what has landed: 3a (`wrap_key_p256`, engine#40) and 3b (the `orbyn-keyservice` library: the `Hsm` trait, SoftHSM, certification, opening an envelope, `orbyn keyservice init`, engine#43). Nothing here changes a rule in key-service.md; where it must say something that file does not, it says so and asks.
+A design note for review before any code. It plans what [key-service.md](key-service.md) calls "its own deployment, store, … the transparency log", on top of what has landed: 3a (`wrap_key_p256`, engine#40) and 3b (the `orbyn-keyservice` library: the `Hsm` trait, SoftHSM, certification, opening an envelope, `orbyn keyservice init`, engine#43). PRs 1–7 (`orbyn-translog`, `orbyn-keyservice-server`, `orbyn-witness`, `orbyn-keyservice-daemon`, `orbyn-keyservice-client`, the head publisher `#75`, the public API `#93` and `docker/keyservice.Dockerfile`) have since landed on `main`, while the `later` items below (the off-machine audit sink, the recovery cancel route and the identity map's content) remain open. Nothing here changes a rule in key-service.md; where it must say something that file does not, it says so and asks.
 
 ## What 3c is, and is not
 
