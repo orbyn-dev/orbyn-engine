@@ -1,6 +1,6 @@
 # The local stack
 
-One Engine on one machine, for development and testing before anything goes to staging. Cross-repo local setup lives in [orbyn-doc](https://github.com/orbyn-dev/orbyn-doc). It is invite-only like staging and the 8-character email codes appear in the worker log, so nothing is mailed. **Test data only: never real accounts or real user data, and never expose these ports.** Staging is deployed by the owner; see [staging.md](staging.md).
+One Engine on one machine, for development and testing before anything goes to staging. For the end-to-end deployment guide across local, staging and production, see [deployment.md](deployment.md); cross-repo local setup lives in [orbyn-doc](https://github.com/orbyn-dev/orbyn-doc). It is invite-only like staging and the 8-character email codes appear in the worker log, so nothing is mailed. **Test data only: never real accounts or real user data, and never expose these ports.** Staging is deployed by the owner; see [staging.md](staging.md).
 
 ## Needs
 
