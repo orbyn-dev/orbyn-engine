@@ -1,6 +1,6 @@
 # Key service and Standard protection
 
-This is the design for Standard protection: the key copy Orbyn holds so that a person who loses every device can get their planner back. It is not built yet. Advanced protection, which deletes that copy, comes later and is noted here only where it changes a choice.
+This is the design for Standard protection: the key copy Orbyn holds so that a person who loses every device can get their planner back. The signed protection chain, key service (`orbyn-keyservice`, `orbyn-keyservice-server`, `orbyn-keyservice-client`, `orbyn-keyservice-daemon`, `orbyn-translog`, `orbyn-witness`), head publisher, public log API, service envelope storage and routes, client verification (`#141`) and Standard-only client escrow wrapping (`#139`, `#142`) are built; the recovery state machine, opening envelopes, the cancel route, the off-machine audit sink and Advanced-to-Standard key generations (`8c-2`) remain unbuilt (see [key-service-recovery.md](key-service-recovery.md)). Advanced protection, which deletes that copy, comes later and is noted here only where it changes a choice.
 
 Decided by the owner (7 November 2026):
 
@@ -84,7 +84,7 @@ It does not trust its own rows for time. A recovery's 72 hours are measured from
 - **Service identity.** Ed25519 keys generated in the HSM, never extractable, each with a version.
   - **Pinning.** Client configuration pins a set of identity public keys per deployment, so one can be added before an old one is retired.
   - **What they sign:**
-    - account service keys (`orbyn/service-key/v1`: identity version, account id, X25519 public key);
+    - account service keys (`orbyn/service-key/v1`: identity version, account id, P-256 public key);
     - transparency-log heads;
     - recovery approvals.
   - **Certification.** The key service signs a service key only one it generated inside the HSM in the same call. It has no API that takes a key to sign.
@@ -219,7 +219,7 @@ A cancel is a statement signed by a device (`orbyn/recovery-cancel/v1`: account,
   Devices ask for their account's lookup proof. It proves the full chain for the account, or proves there is none, so "nothing for your account" can be checked, not just asserted.
 - **The map key.** It is `SHA-256(orbyn/log-account/v1 ‖ the account's certified service public key)`. The key service computes it from the service key it holds for the account id, so neither the record server nor anyone else chooses where an entry is filed. A device computes the same value from the service key it verified. The map does not list accounts by id, but anyone who holds an account's service public key can look it up, and that key is given only to the account's own sessions.
 - **Rotating an account's service key.**
-  - **Who can start it.** Only a request signed by a trusted device of the account (`orbyn/service-key-rotate/v1`), for example after a suspected leak. Identity and KEK rotations keep the X25519 key, so they do not move the map key.
+  - **Who can start it.** Only a request signed by a trusted device of the account (`orbyn/service-key-rotate/v1`), for example after a suspected leak. Identity and KEK rotations keep the P-256 service key, so they do not move the map key.
   - **The link between chains.** The old chain's last entry names the new key, and the new chain's first entry links back to the old one.
   - **Devices follow the link.** They watch both chains, and alert on any rotation they did not ask for.
 - **Signed heads.** Heads carry the time, the log size and root, and the map root. They are signed by a **log key** kept apart from the service identities, then **cosigned by at least one independent witness**. A witness checks consistency with the last head it signed and refuses to sign a fork.

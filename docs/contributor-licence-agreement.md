@@ -1,6 +1,6 @@
 # Contributor licence agreement (proposal)
 
-**Status: proposed, not in force.** Until it is adopted, pull requests from outside contributors are not accepted.
+**Status: superseded earlier proposal.** The Orbyn Individual Contributor Licence Agreement **v0.1** is now published at [orbyn-dev/.github/CLA.md](https://github.com/orbyn-dev/.github/blob/main/CLA.md) (in force, legal review pending) and checked on pull requests by `.github/workflows/cla.yml`. The proposal text below is kept for reference.
 
 ## Why one is needed
 

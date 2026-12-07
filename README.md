@@ -1,48 +1,61 @@
 # orbyn-engine
 
-The core every Orbyn app shares, open source under MIT or Apache 2.0, your choice: one account, encrypted sync and the keychain under every Orbyn app. Orbyn Planner is the first app on it; Orbyn Engineering, Orbyn Notes and Orbyn Studio are planned to join. It has two halves: the device core that every app embeds, which keeps everything on the device and syncs it encrypted end to end, and the server, which holds accounts, encrypted records and keys and ships as one Docker image.
+The core every Orbyn app shares, open source under MIT or Apache 2.0, your choice: one account, encrypted sync and the keychain under every Orbyn app. Orbyn Planner, Orbyn Engineering (`orbyn-engineering`, `orbyn-device-client`) and Orbyn Compute (`compute` device app and internal session check) build on it; Orbyn Notes and Orbyn Studio are planned to join. It has two halves: the device core that every app embeds, which keeps everything on the device and syncs it encrypted end to end, and the server, which holds accounts, encrypted records and keys and ships as one Docker image.
 
-**Private by design · Local first · One account · Agent ready.** Records are encrypted on the device before upload, every device works offline and keeps a full copy, one account will sign in to every Orbyn app, and agents will reach it only through grants the person controls (planned).
+**Private by design · Local first · One account · Agent ready.** Records are encrypted on the device before upload, every device works offline and keeps a full copy, one account signs in across Orbyn apps, and connected-app grants that agents reach only with the person's control are planned.
 
-Status: early. Nothing here is released.
+Status: no public release yet (early / invite-only beta stage, with Git tags up to `engine-v0.2.4` for consuming apps).
 
 | Area | Status |
 | --- | --- |
-| Accounts, trusted devices, two-factor, email verification, account deletion | Built (the sign-up throttle redesign, [#42](https://github.com/orbyn-dev/orbyn-engine/issues/42), must land before sign-up is enabled in production) |
+| Accounts, trusted devices, two-factor, email verification, account deletion, invites | Built (per-prefix throttle and proof of work are built; sign-up defaults to `invite` for the beta, and [#66](https://github.com/orbyn-dev/orbyn-engine/issues/66) gates open sign-up on real Standard protection and recovery) |
 | Zones, records, change tokens, live sync, the keychain | Built |
-| Signed protection setting (Standard or Advanced) | Built |
-| Key service: HSM boundary, envelopes, transparency log | Building (the cosigning witness is planned) |
-| Account recovery (Standard protection) | Planned |
+| Native device client (`orbyn-device-client`) and Engineering settings (`orbyn-engineering`) | Built ([docs/device-client.md](docs/device-client.md), [docs/engineering.md](docs/engineering.md)) |
+| Internal session check (`POST /internal/v1/sessions/check`) and `compute` app label | Built |
+| Signed protection setting (Standard or Advanced) | Built (switching to Advanced deletes service envelopes and queues key retirement) |
+| Key service: HSM boundary, service envelopes, transparency log, head publisher, public API, cosigning witness, client verification and Standard escrow | Built (off-machine audit sink and Advanced-to-Standard key generations remain open) |
+| Account recovery (Standard protection) | Planned (designed in [docs/key-service.md](docs/key-service.md) and [docs/key-service-recovery.md](docs/key-service-recovery.md)) |
 | Sharing lists and projects | Planned (designed in [docs/sharing.md](docs/sharing.md)) |
 | Connected-app grants for other Orbyn apps | Planned |
 | Advanced protection: recovery key, recovery contacts, web approval | Planned |
 
-The product, platform and hosting plans that this README follows are internal. Hostnames: `api.orbyn.dev` and `api-staging.orbyn.dev`.
+Product-line documentation lives in [orbyn-doc](https://github.com/orbyn-dev/orbyn-doc) (setup, architecture, contributor guides and repository links), and design artifacts live in [orbyn-designs](https://github.com/orbyn-dev/orbyn-designs). Internal product, platform and hosting plans stay unlinked. Hostnames: `api.orbyn.dev`, `api-staging.orbyn.dev`, `log.orbyn.dev` and `log-staging.orbyn.dev`.
 
 ## Layout
 
-- `crates/`: the Rust workspace. Each crate's README says what it owns.
+- `crates/`: the Rust workspace ([crates/README.md](crates/README.md) lists every crate and allowed dependency direction; each crate's README says what it owns).
 - `migrations/`: Postgres schema, applied by `orbyn migrate`.
-- `docker/`, `compose.yaml`: the image and the local stack.
-- `docs/architecture.md`: the contract. Its rules change in the same commit as the code.
+- `docker/`, `compose.yaml`, `compose.local.yaml`, `compose.staging.yaml`: the container images and the local and staging stacks.
+- `scripts/`: `local.sh`, `deploy-staging.sh`, and structure, licence, migration, title and commit-trailer check scripts.
+- `docs/`:
+  - [architecture.md](docs/architecture.md): the contract. Its rules change in the same commit as the code.
+  - [local.md](docs/local.md) and [staging.md](docs/staging.md): running the local and staging stacks.
+  - [device-client.md](docs/device-client.md) and [engineering.md](docs/engineering.md): the native device client and Engineering settings sync.
+  - [key-service.md](docs/key-service.md), [key-service-3c.md](docs/key-service-3c.md) and [key-service-recovery.md](docs/key-service-recovery.md): Standard protection, the transparency log, witness and recovery contract.
+  - [sharing.md](docs/sharing.md): planned list and project sharing design.
 
 ## Run it
 
 ```bash
+scripts/local.sh setup && scripts/local.sh up
+```
+
+See [docs/local.md](docs/local.md) for the local stack commands, invites and email codes, or start the base stack directly:
+
+```bash
 docker compose up -d
-curl http://localhost:8080/health
+curl http://127.0.0.1:8080/health
 ```
 
 For `cargo test` with the Postgres tests: `docker compose up -d postgres`, then
-`DATABASE_URL=postgres://orbyn@localhost:5432/orbyn cargo test --workspace -- --include-ignored`.
+`DATABASE_URL=postgres://orbyn@127.0.0.1:5432/orbyn cargo test --workspace -- --include-ignored`.
 
 ## Checks
 
 ```bash
+python3 scripts/check_structure.py
 cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace
 ```
-
-
 
 ## Licence
 
@@ -50,4 +63,4 @@ Open source: MIT or Apache 2.0, your choice (`MIT OR Apache-2.0`), for every cra
 
 Each crate's `Cargo.toml` names its licence, and CI checks that every crate does (`scripts/check_licence.py`).
 
-The Orbyn name and logo are trademarks and are not licensed; a fork must use another name. Outside contributions need a contributor licence agreement, which is being set up; until then, pull requests from outside are not accepted.
+The Orbyn name and logo are trademarks and are not licensed; a fork must use another name. Outside contributions require agreeing to the [Orbyn Individual Contributor Licence Agreement](https://github.com/orbyn-dev/.github/blob/main/CLA.md) (version 0.1, checked on pull requests by `.github/workflows/cla.yml`; see [docs/contributor-licence-agreement.md](docs/contributor-licence-agreement.md) for the earlier proposal) and following [CONTRIBUTING.md](CONTRIBUTING.md).

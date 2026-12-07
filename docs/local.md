@@ -1,6 +1,6 @@
 # The local stack
 
-One Engine on one machine, for development and testing before anything goes to staging. It is invite-only like staging and the 8-character email codes appear in the worker log, so nothing is mailed. **Test data only: never real accounts or real user data, and never expose these ports.** Staging is deployed by the owner; see [staging.md](staging.md).
+One Engine on one machine, for development and testing before anything goes to staging. Cross-repo local setup lives in [orbyn-doc](https://github.com/orbyn-dev/orbyn-doc). It is invite-only like staging and the 8-character email codes appear in the worker log, so nothing is mailed. **Test data only: never real accounts or real user data, and never expose these ports.** Staging is deployed by the owner; see [staging.md](staging.md).
 
 ## Needs
 
@@ -28,7 +28,7 @@ scripts/local.sh down      # stops everything and keeps the data
 | Postgres | `127.0.0.1:5432`, user `orbyn`, no password (local only); the stack uses the database `orbyn_local`, so `cargo test` and the `orbyn` database are never touched |
 | Browser origins allowed | `http://localhost:5173` (the Planner dev server), `http://localhost:5331` (its preview), `tauri://localhost` and `http://tauri.localhost` (the desktop shells); set `ORBYN_ALLOWED_ORIGINS` in `.env.local` to change them |
 
-A native client sends no `Origin`, so it needs nothing here. If a port is taken, change the left side of the `ports` entry in `compose.yaml` with an override file and tell the other engineers.
+A native client sends no `Origin`, so it needs nothing here; `orbyn-device-client` requires the loopback IP literal `http://127.0.0.1:8080` (never `localhost`; see [device-client.md](device-client.md)). If a port is taken, change the left side of the `ports` entry in `compose.yaml` with an override file and tell the other engineers.
 
 ## Invites and email codes
 
@@ -56,6 +56,13 @@ scripts/local.sh reset     # drops the orbyn_local database; `up` makes a fresh 
 ```
 
 Everyone's accounts, devices and records in this stack are gone. The next `up` needs new invites. `docker compose down -v` also removes the shared Postgres volume, which `cargo test` uses: do not run it without telling the others, and never run `docker system prune` here.
+
+## Private internal listener (optional)
+
+For sibling services such as Orbyn Compute running on the same machine or private network, `orbyn serve` can bind an optional internal listener:
+
+- `ORBYN_INTERNAL_ADDR` (for example `127.0.0.1:8082`): binds a separate router that is never mounted on the public listener and serves `POST /internal/v1/sessions/check` (4 KiB body limit). The check is read-only and does not extend session expiry (`expires_at`) or update `last_seen_at`.
+- `ORBYN_INTERNAL_TOKEN` (optional): when set, requests must carry a matching `x-orbyn-internal-token` header (`401 unauthorized` otherwise). The server refuses to start if `ORBYN_INTERNAL_TOKEN` is set without `ORBYN_INTERNAL_ADDR`.
 
 ## What it does not have
 

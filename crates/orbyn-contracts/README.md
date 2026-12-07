@@ -5,7 +5,7 @@ Wire types for every API and event. `cargo test -p orbyn-contracts` regenerates 
 | Module | Owns |
 | --- | --- |
 | `health` | Health and API-error bodies |
-| `auth` | Accounts, sign-up, sign-in, second factor and deletion |
+| `auth` | Accounts, sign-up, sign-in, second factor, deletion, `DeviceApp` (`planner`, `engineering`, `compute`) and `InternalSessionCheck` |
 | `devices` | Device lists, removals and approvals |
 | `zones` | Zone listing and deletion |
 | `records` | Records, uploads and change pages |

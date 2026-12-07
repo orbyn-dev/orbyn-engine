@@ -1,6 +1,6 @@
 # orbyn-engine
 
-Read [docs/architecture.md](docs/architecture.md) before changing behaviour. Its rules are the contract; change it in the same commit as any change to them.
+Read [docs/architecture.md](docs/architecture.md) before changing behaviour. Its rules are the contract; change it in the same commit as any change to them. Cross-repo setup, architecture and contributor guides live in [orbyn-doc](https://github.com/orbyn-dev/orbyn-doc).
 
 ## Layout
 
@@ -27,13 +27,13 @@ The Postgres tests are `#[ignore]`d, so that command skips them. CI runs `cargo 
 
 ## Designs
 
-The UI follows the private repository `orbyn-dev/orbyn-designs`, the one source of truth: `artifacts/` holds the published designs, `artifacts.json` indexes them, and `briefs/` holds the design-match brief. Read it from a current clone (`git pull` first), never from a copy in a temp folder, and never edit `artifacts/` here.
+The UI follows [orbyn-dev/orbyn-designs](https://github.com/orbyn-dev/orbyn-designs) (public design artifacts repository), the one source of truth: `artifacts/` holds the published designs, `artifacts.json` indexes them, and `briefs/` holds the design-match brief. Read it from a current clone (`git pull` first), never from a copy in a temp folder, and never edit `artifacts/` here.
 
 - Match the designs exactly, in Light, Dark and Dim, including copy and motion. Take every value from the design source.
 - A UI change cites the artifact version and frame ids it builds, or links the design pull request there.
 - Anything not designed or not in the plan goes to the Orbyn Product UI/UX Designer before it is built. Never invent it.
-- The repository is private, so a contributor without access gets the frames they need in their issue.
-- Public files never link the private plan or the design artifact pages.
+- Contributors read frames from `orbyn-dev/orbyn-designs`; issues may also include the frames they reference.
+- Public files never link internal or private planning documents.
 
 ## Delivery
 

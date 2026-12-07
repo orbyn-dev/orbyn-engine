@@ -1,5 +1,7 @@
 # Contributing
 
+See [orbyn-doc](https://github.com/orbyn-dev/orbyn-doc) for product-line setup, architecture and contributor guides, and [orbyn-designs](https://github.com/orbyn-dev/orbyn-designs) for design artifacts.
+
 ## Titles
 
 Pull request and issue titles use the Conventional Commits form `type(scope): summary`.
@@ -50,6 +52,7 @@ The Windows entry of `Rust (windows-2022)` can likewise run on the self-hosted W
 
 - Fill in the template. Say what you verified and what you did not.
 - Keep it short: bullets, under about 150 words outside AI usage.
+- Agree to the [Orbyn Individual CLA v0.1](https://github.com/orbyn-dev/.github/blob/main/CLA.md), checked by [CLA](.github/workflows/cla.yml); [Commit trailers](.github/workflows/pr-commit-trailers.yml) checks that commit messages carry no AI attribution trailers.
 - Merge with a merge commit once every required check is green.
 
 ## AI usage

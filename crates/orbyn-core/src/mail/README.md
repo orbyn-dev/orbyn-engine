@@ -1,8 +1,11 @@
 # Mail
 
 The message model, the designed bodies and the sender boundary. A message's
-content is rendered here; the worker supplies the SMTP sender. Nothing in a log
-line carries an address, a code or a message body.
+content is rendered here; the worker supplies the SMTP sender. In production and
+`ORBYN_MAIL=log` mode, nothing in a log line carries an address, a code or a
+message body; `LogCodes` (`ORBYN_MAIL=log-codes`, allowed only in staging with
+invite-only sign-up and no production address) logs verification codes with their
+address so staging sign-ups can finish, while never logging links or tokens.
 
 | Module | Owns |
 | --- | --- |
