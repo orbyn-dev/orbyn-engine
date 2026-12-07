@@ -1,8 +1,8 @@
 # Staging for the invite-only beta
 
-One Docker host (the Windows test server, under Git Bash) runs the engine and the planner's web app, and a Cloudflare tunnel brings in `api-staging.orbyn.dev` and `account-staging.orbyn.dev`. No port is open: everything is published on `127.0.0.1` only.
+One Docker host (the Windows test server, under Git Bash) runs the engine, and a Cloudflare tunnel brings in `api-staging.orbyn.dev` (and `log-staging.orbyn.dev` with the `smoke` profile). The web apps (`account`, `planner`, `compute`, `engineer`) run in their own stacks; the legacy `planner` service in `compose.staging.yaml` is off by default (`profiles: [planner]`) and opt-in via `./scripts/deploy-staging.sh --planner`. No port is open: everything is published on `127.0.0.1` only.
 
-**Needs before the beta works end to end:** invite-only sign-up (`ORBYN_SIGNUP`, `orbyn invite`) and the staging mail mode (`ORBYN_MAIL=log-codes`), both merged into the engine; the key service's head publisher (`#75`), merged into `main`; and the planner's web image (orbyn-planner `chore/web-image`, merged), checked out next to this repository. Real email before any tester is invited is a gate (see [Email codes](#email-codes)).
+**Needs before the beta works end to end:** invite-only sign-up (`ORBYN_SIGNUP`, `orbyn invite`) and the staging mail mode (`ORBYN_MAIL=log-codes`), both merged into the engine; and the key service's head publisher (`#75`), merged into `main`. If you use the optional `--planner` profile, check out `orbyn-planner` next to this repository. Real email before any tester is invited is a gate (see [Email codes](#email-codes)).
 
 ## What runs
 
@@ -10,37 +10,44 @@ One Docker host (the Windows test server, under Git Bash) runs the engine and th
 | --- | --- | --- |
 | `postgres` | Postgres 17, password from `.env.staging`, named volume, no published port | none |
 | `migrate` | `orbyn migrate`, then exits | none |
-| `server` | `orbyn serve`, the API | `127.0.0.1:18080` |
+| `server` | `orbyn serve`, the API (attached to `default` and private `internal` networks) | `127.0.0.1:18080` |
 | `worker` | `orbyn worker`, background jobs and mail | none |
-| `planner` | the web app, built with the engine address `https://api-staging.orbyn.dev` | `127.0.0.1:18081` |
-| `cloudflared` | the tunnel, profile `tunnel` | none |
-| `ks-postgres`, `ks-setup`, `ks-migrate`, `keyservice`, `witness-1`, `witness-2` | key service smoke test, profile `smoke` | none |
+| `planner` | optional legacy web app, profile `planner` (`--planner`), built with `https://api-staging.orbyn.dev` | `127.0.0.1:18081` |
+| `cloudflared` | the tunnel, profile `tunnel` (attached to `default` and `ks-public` only, never `internal`) | none |
+| `ks-postgres`, `ks-setup`, `ks-migrate`, `keyservice`, `witness-1`, `witness-2` | key service smoke test, profile `smoke` | `127.0.0.1:18480` (`keyservice`) |
 
-orbyn.dev uses `127.0.0.1:8080` on the same host, which is why these ports differ. Staging settings that are not secrets are in `compose.staging.yaml`:
+orbyn.dev uses `127.0.0.1:8080` on the same host, which is why these ports differ. Staging settings that are not secrets default in `compose.staging.yaml` and can be overridden in `.env.staging` (including for production):
 
-| Setting | Value |
+| Setting | Default |
 | --- | --- |
-| `ORBYN_ALLOWED_ORIGINS` | `https://account-staging.orbyn.dev` |
+| `ORBYN_ALLOWED_ORIGINS` | `https://account-staging.orbyn.dev,https://planner-staging.orbyn.dev,https://compute-staging.orbyn.dev,https://engineer-staging.orbyn.dev,tauri://localhost,http://tauri.localhost,https://tauri.localhost` |
 | `ORBYN_CLIENT_IP_HEADER` | `cf-connecting-ip` (every request comes through the tunnel) |
 | `ORBYN_ACCOUNT_URL` | `https://account-staging.orbyn.dev` |
+| `ORBYN_KS_ALLOWED_ORIGINS` | `https://account-staging.orbyn.dev` (key service public API, `smoke` profile) |
 | `ORBYN_MAIL` | `log-codes` (staging only: nothing is sent; each address and code goes to the log) |
 | `ORBYN_ENV` | `staging` |
 | `ORBYN_SIGNUP` | `invite` |
+| `ORBYN_INTERNAL_ADDR` | empty (optional private bind inside the container, e.g. `0.0.0.0:8081`) |
+| `ORBYN_INTERNAL_TOKEN` | empty (required whenever `ORBYN_INTERNAL_ADDR` is set) |
 
-Everything else (`ORBYN_DATABASE_POOL_SIZE`, `ORBYN_PURGE_AFTER_DAYS`, the upload caps) keeps its default. Do not set `ORBYN_SMTP_URL` while `ORBYN_MAIL=log-codes`. Sibling services on the private network such as Orbyn Compute can optionally use `ORBYN_INTERNAL_ADDR` (and `ORBYN_INTERNAL_TOKEN`); keep this internal listener private and never route it through `cloudflared`.
+Everything else (`ORBYN_DATABASE_POOL_SIZE`, `ORBYN_PURGE_AFTER_DAYS`, the upload caps) keeps its default. Do not set `ORBYN_SMTP_URL` while `ORBYN_MAIL=log-codes`.
+
+### Private internal listener (`orbyn-compute`)
+
+`compose.staging.yaml` defines an isolated `internal` network (`internal: true`, creating `orbyn-engine-staging_internal`) that `server` joins and `cloudflared` never joins. No host port is published for it. To let a sibling stack such as `orbyn-compute` call `POST http://server:8081/internal/v1/sessions/check` over `orbyn-engine-staging_internal`, set both `ORBYN_INTERNAL_ADDR=0.0.0.0:8081` and `ORBYN_INTERNAL_TOKEN` (`openssl rand -hex 32`) in `.env.staging`. `./scripts/deploy-staging.sh` refuses to run if either is set without the other so staging and production never open an unauthenticated internal listener.
 
 ## Cloudflare (Anh)
 
-Make a tunnel named `orbyn-staging`, separate from orbyn.dev's, and copy its token into `.env.staging`. Add two public hostnames on the `orbyn.dev` zone:
+Make a tunnel named `orbyn-staging`, separate from orbyn.dev's, and copy its token into `.env.staging`. Add the engine's public hostname on the `orbyn.dev` zone:
 
-| Hostname | Service |
-| --- | --- |
-| `api-staging.orbyn.dev` | `http://server:8080` |
-| `account-staging.orbyn.dev` | `http://planner:8080` |
+| Hostname | Service | Profile |
+| --- | --- | --- |
+| `api-staging.orbyn.dev` | `http://server:8080` | default |
+| `log-staging.orbyn.dev` | `http://keyservice:8480` | `smoke` |
 
-Both are the container ports, reached by name inside the staging compose network. orbyn.dev's tunnel is not touched.
+The web apps (`account-staging`, `planner-staging`, `compute-staging`, `engineer-staging`) run in their own stacks and tunnels (or, if using the optional `--planner` profile, `planner:8080`). Container ports are reached by name inside the staging compose network. orbyn.dev's tunnel is not touched.
 
-For the key service's public API (the `smoke` profile) add a third: `log-staging.orbyn.dev` -> `http://keyservice:8480`. It is the key service's public listener only; the internal mutual-TLS API (port 8443) has no route through the tunnel and no published port. The key service is on its own `ks` network (with its database) and on `ks-public`, which only `cloudflared` shares, and not on the default network: the record server and the planner cannot reach port 8480, so none of them can send it a forged `cf-connecting-ip`. Production uses `log.orbyn.dev` the same way.
+`log-staging.orbyn.dev` -> `http://keyservice:8480` is the key service's public listener only; the internal mutual-TLS API (port 8443) has no route through the tunnel and no published port. The key service is on its own `ks` network (with its database) and on `ks-public`, which only `cloudflared` shares, and not on the default network: the record server cannot reach port 8480, so it cannot send a forged `cf-connecting-ip`. Production uses `log.orbyn.dev` the same way.
 
 ## Settings
 
@@ -53,7 +60,10 @@ cp .env.staging.example .env.staging     # on the host, never committed, never s
 | `POSTGRES_PASSWORD` | `openssl rand -hex 24` |
 | `ORBYN_AUTH_SETUP` | once, after `docker compose --env-file .env.staging -f compose.staging.yaml build migrate`: `docker compose --env-file .env.staging -f compose.staging.yaml run --rm --no-deps server auth-setup`. Never make a new one after sign-ups exist: every password stops working. |
 | `CLOUDFLARE_TUNNEL_TOKEN` | the staging tunnel's token from Cloudflare. Empty means no tunnel. |
-| `SERVER_PORT`, `PLANNER_PORT`, `PLANNER_DIR`, `CLOUDFLARED_IMAGE`, `KS_PUBLIC_PORT` | optional; defaults `18080`, `18081`, `../orbyn-planner`, `cloudflare/cloudflared:latest`, `18480` (the key service public API, smoke profile) |
+| `ORBYN_ENV`, `ORBYN_SIGNUP`, `ORBYN_ALLOWED_ORIGINS`, `ORBYN_ACCOUNT_URL`, `ORBYN_KS_ALLOWED_ORIGINS` | optional overrides; staging defaults apply when empty (see `.env.staging.example` for production examples) |
+| `ORBYN_INTERNAL_ADDR`, `ORBYN_INTERNAL_TOKEN` | optional internal listener for sibling services (`0.0.0.0:8081` + `openssl rand -hex 32`); must be set together |
+| `SERVER_PORT`, `CLOUDFLARED_IMAGE`, `KS_PUBLIC_PORT` | optional; defaults `18080`, `cloudflare/cloudflared:latest`, `18480` (the key service public API, smoke profile) |
+| `PLANNER_PORT`, `PLANNER_DIR` | `--planner` profile only; defaults `18081`, `../orbyn-planner` |
 | `KS_OWNER_PASSWORD`, `KS_RUNTIME_PASSWORD` | smoke only: `openssl rand -hex 24` each |
 | `KS_HSM_PIN`, `KS_HSM_SO_PIN` | smoke only: `openssl rand -hex 12` each |
 
@@ -63,7 +73,7 @@ cp .env.staging.example .env.staging     # on the host, never committed, never s
 "C:\Program Files\Git\bin\bash.exe" ./scripts/deploy-staging.sh
 ```
 
-`--check` lists the plan and validates the settings and changes nothing; `--no-pull` deploys what is checked out; `--smoke` also starts the key service profile. The script reads `.env.staging` without sourcing it, pulls this checkout and the planner's, builds both images, applies the migrations, starts the stack and then the tunnel, and checks `/health` and `/healthz` on `127.0.0.1`.
+`--check` lists the plan and validates the settings and changes nothing; `--no-pull` deploys what is checked out; `--planner` also pulls, builds, starts and checks the optional planner profile; `--smoke` also starts the key service profile. By default the script reads `.env.staging` without sourcing it, pulls this checkout, builds the engine image, applies the migrations, starts `server` and `worker` and then the tunnel, and checks `/health` on `127.0.0.1`.
 
 Below, `dc` is `docker compose --env-file .env.staging -f compose.staging.yaml`.
 
@@ -84,7 +94,7 @@ With `ORBYN_MAIL=log-codes` the worker sends nothing. Each message's address and
 dc logs -f worker
 ```
 
-The server and the worker refuse to start in this mode (Account Designs, em-ops-log-codes) unless `ORBYN_ENV=staging` and `ORBYN_SIGNUP=invite` are both set. They also refuse if the account URL or the allowed origins name a production host (orbyn.dev, api, account or engineer.orbyn.dev). Never use this mode anywhere else. Plain `log` mode never writes an address or a code.
+The server and the worker refuse to start in this mode (Account Designs, em-ops-log-codes) unless `ORBYN_ENV=staging` and `ORBYN_SIGNUP=invite` are both set. They also refuse if the account URL or the allowed origins name a production host (`orbyn.dev`, `www.orbyn.dev`, `api.orbyn.dev`, `account.orbyn.dev`, `engineer.orbyn.dev`, `planner.orbyn.dev`, `compute.orbyn.dev`, `notes.orbyn.dev`, `githubrecap.orbyn.dev`, or `log.orbyn.dev`). Never use this mode anywhere else. Plain `log` mode never writes an address or a code.
 
 ### Before any tester is invited: real mail
 

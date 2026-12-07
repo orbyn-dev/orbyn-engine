@@ -15,10 +15,12 @@ services:
       ORBYN_SIGNUP: invite
       ORBYN_MAIL: log-codes
       ORBYN_LOG: info
-      # The Planner's dev server, its preview and the desktop shell's own origin; the engine refuses any other browser origin.
-      ORBYN_ALLOWED_ORIGINS: ${ORBYN_ALLOWED_ORIGINS:-http://localhost:5173,http://localhost:5331,tauri://localhost,http://tauri.localhost}
-      ORBYN_ACCOUNT_URL: http://localhost:5331
+      # Local Orbyn web apps (account, planner, compute, engineer) and desktop shells; the engine refuses any other browser origin.
+      ORBYN_ALLOWED_ORIGINS: ${ORBYN_ALLOWED_ORIGINS:-http://localhost:5173,http://127.0.0.1:5173,http://localhost:5331,http://localhost:5174,http://127.0.0.1:5174,http://localhost:19090,http://127.0.0.1:19090,http://localhost:1420,http://127.0.0.1:1420,tauri://localhost,http://tauri.localhost,https://tauri.localhost}
+      ORBYN_ACCOUNT_URL: ${ORBYN_ACCOUNT_URL:-http://localhost:5331}
       ORBYN_CLIENT_IP_HEADER: ""
+      ORBYN_INTERNAL_ADDR: ${ORBYN_INTERNAL_ADDR:-}
+      ORBYN_INTERNAL_TOKEN: ${ORBYN_INTERNAL_TOKEN:-}
   worker:
     environment:
       DATABASE_URL: postgres://orbyn@postgres:5432/orbyn_local
@@ -27,4 +29,4 @@ services:
       ORBYN_MAIL: log-codes
       ORBYN_LOG: info
       ORBYN_AUTH_SETUP: ${ORBYN_AUTH_SETUP:-}
-      ORBYN_ACCOUNT_URL: http://localhost:5331
+      ORBYN_ACCOUNT_URL: ${ORBYN_ACCOUNT_URL:-http://localhost:5331}

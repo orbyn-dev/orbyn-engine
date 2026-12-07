@@ -26,7 +26,8 @@ scripts/local.sh down      # stops everything and keeps the data
 | --- | --- |
 | API | `http://127.0.0.1:8080` |
 | Postgres | `127.0.0.1:5432`, user `orbyn`, no password (local only); the stack uses the database `orbyn_local`, so `cargo test` and the `orbyn` database are never touched |
-| Browser origins allowed | `http://localhost:5173` (the Planner dev server), `http://localhost:5331` (its preview), `tauri://localhost` and `http://tauri.localhost` (the desktop shells); set `ORBYN_ALLOWED_ORIGINS` in `.env.local` to change them |
+| Browser origins allowed | Planner (`http://localhost:5173`, `http://127.0.0.1:5173`, `http://localhost:5331`), Account (`http://localhost:5174`, `http://127.0.0.1:5174`), Compute (`http://localhost:19090`, `http://127.0.0.1:19090`, `http://localhost:1420`, `http://127.0.0.1:1420`), and Tauri desktop shells (`tauri://localhost`, `http://tauri.localhost`, `https://tauri.localhost`); set `ORBYN_ALLOWED_ORIGINS` in `.env.local` to override |
+| Account URL | `http://localhost:5331` by default on both `server` and `worker`; set `ORBYN_ACCOUNT_URL` in `.env.local` to override |
 
 A native client sends no `Origin`, so it needs nothing here; `orbyn-device-client` requires the loopback IP literal `http://127.0.0.1:8080` (never `localhost`; see [device-client.md](device-client.md)). If a port is taken, change the left side of the `ports` entry in `compose.yaml` with an override file and tell the other engineers.
 
@@ -61,8 +62,8 @@ Everyone's accounts, devices and records in this stack are gone. The next `up` n
 
 For sibling services such as Orbyn Compute running on the same machine or private network, `orbyn serve` can bind an optional internal listener:
 
-- `ORBYN_INTERNAL_ADDR` (for example `127.0.0.1:8082`): binds a separate router that is never mounted on the public listener and serves `POST /internal/v1/sessions/check` (4 KiB body limit). The check is read-only and does not extend session expiry (`expires_at`) or update `last_seen_at`.
-- `ORBYN_INTERNAL_TOKEN` (optional): when set, requests must carry a matching `x-orbyn-internal-token` header (`401 unauthorized` otherwise). The server refuses to start if `ORBYN_INTERNAL_TOKEN` is set without `ORBYN_INTERNAL_ADDR`.
+- `ORBYN_INTERNAL_ADDR` (for example `127.0.0.1:8082` or `0.0.0.0:8081` in `.env.local`): binds a separate router that is never mounted on the public listener and serves `POST /internal/v1/sessions/check` (4 KiB body limit). The check is read-only and does not extend session expiry (`expires_at`) or update `last_seen_at`.
+- `ORBYN_INTERNAL_TOKEN` (optional in `.env.local`): when set, requests must carry a matching `x-orbyn-internal-token` header (`401 unauthorized` otherwise). The server refuses to start if `ORBYN_INTERNAL_TOKEN` is set without `ORBYN_INTERNAL_ADDR`.
 
 ## What it does not have
 
