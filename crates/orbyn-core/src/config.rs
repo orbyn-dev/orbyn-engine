@@ -201,10 +201,15 @@ pub enum ConfigError {
 /// and ignoring a trailing dot, the port, a path and any user part, not on the text: so
 /// `https://Account.Orbyn.Dev.:443/x` and `https://x@account.orbyn.dev` are `account.orbyn.dev`,
 /// while the staging hosts (`api-staging.orbyn.dev`, `account-staging.orbyn.dev`) are not.
-pub const PRODUCTION_HOSTS: [&str; 5] = [
+pub const PRODUCTION_HOSTS: [&str; 10] = [
     "api.orbyn.dev",
     "account.orbyn.dev",
     "engineer.orbyn.dev",
+    "planner.orbyn.dev",
+    "compute.orbyn.dev",
+    "notes.orbyn.dev",
+    "githubrecap.orbyn.dev",
+    "log.orbyn.dev",
     "orbyn.dev",
     "www.orbyn.dev",
 ];
@@ -725,7 +730,7 @@ mod tests {
             ("ORBYN_ACCOUNT_URL", "https://account-staging.orbyn.dev"),
             (
                 "ORBYN_ALLOWED_ORIGINS",
-                "https://api-staging.orbyn.dev, https://engineer-staging.orbyn.dev, http://localhost:5173",
+                "https://api-staging.orbyn.dev, https://account-staging.orbyn.dev, https://planner-staging.orbyn.dev, https://compute-staging.orbyn.dev, https://engineer-staging.orbyn.dev, http://localhost:5173",
             ),
         ])
         .expect("staging hosts");
@@ -827,6 +832,11 @@ mod tests {
             ("api.orbyn.dev", "https://api.orbyn.dev"),
             ("account.orbyn.dev", "https://account.orbyn.dev"),
             ("engineer.orbyn.dev", "https://engineer.orbyn.dev"),
+            ("planner.orbyn.dev", "https://planner.orbyn.dev"),
+            ("compute.orbyn.dev", "https://compute.orbyn.dev"),
+            ("notes.orbyn.dev", "https://notes.orbyn.dev"),
+            ("githubrecap.orbyn.dev", "https://githubrecap.orbyn.dev"),
+            ("log.orbyn.dev", "https://log.orbyn.dev"),
             ("orbyn.dev", "https://orbyn.dev"),
             ("www.orbyn.dev", "https://www.orbyn.dev"),
             // The same hosts, spelled to get past a text match.
