@@ -2,7 +2,7 @@
 # One image for every server role: `orbyn serve`, `orbyn worker`, `orbyn migrate`.
 # Build from the repository root: docker build -f docker/Dockerfile -t orbyn-engine .
 
-FROM rust:1-bookworm@sha256:e6f2cff35d0f309acf8433b4f05878ed77092602c5065cc81801177da0bb3a9c AS build
+FROM rust:1-bookworm@sha256:e8e9a26557403bec5a37ba8b0c3f57ec0992f984ade7dee820071ab418a86b85 AS build
 WORKDIR /src
 COPY . .
 # Cache mounts keep the registry and target between builds, so only changed

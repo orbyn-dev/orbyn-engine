@@ -5,7 +5,7 @@
 # This image holds SoftHSM, a software token, so that a smoke test needs no hardware. A real
 # deployment mounts its HSM's PKCS#11 module and does not use this image as it is.
 
-FROM rust:1-bookworm@sha256:e6f2cff35d0f309acf8433b4f05878ed77092602c5065cc81801177da0bb3a9c AS build
+FROM rust:1-bookworm@sha256:e8e9a26557403bec5a37ba8b0c3f57ec0992f984ade7dee820071ab418a86b85 AS build
 WORKDIR /src
 COPY . .
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
