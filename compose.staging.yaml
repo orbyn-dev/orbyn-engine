@@ -73,8 +73,6 @@ services:
       # (docs/staging.md). Refused unless ORBYN_ENV=staging and ORBYN_SIGNUP=invite.
       # Real mail: set ORBYN_MAIL=, ORBYN_SMTP_URL and ORBYN_MAIL_FROM in .env.staging.
       ORBYN_MAIL: ${ORBYN_MAIL-log-codes}
-      ORBYN_SMTP_URL: ${ORBYN_SMTP_URL:-}
-      ORBYN_MAIL_FROM: ${ORBYN_MAIL_FROM:-}
       ORBYN_ENV: ${ORBYN_ENV:-staging}
       # Sign-up needs an invite code from `orbyn invite create`.
       ORBYN_SIGNUP: ${ORBYN_SIGNUP:-invite}
@@ -101,6 +99,7 @@ services:
       DATABASE_URL: postgres://orbyn:${POSTGRES_PASSWORD:-}@postgres:5432/orbyn
       ORBYN_AUTH_SETUP: ${ORBYN_AUTH_SETUP:-}
       ORBYN_ACCOUNT_URL: ${ORBYN_ACCOUNT_URL:-https://account-staging.orbyn.dev}
+      ORBYN_ALLOWED_ORIGINS: ${ORBYN_ALLOWED_ORIGINS:-}
       ORBYN_MAIL: ${ORBYN_MAIL-log-codes}
       ORBYN_SMTP_URL: ${ORBYN_SMTP_URL:-}
       ORBYN_MAIL_FROM: ${ORBYN_MAIL_FROM:-}

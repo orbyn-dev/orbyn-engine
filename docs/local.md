@@ -1,10 +1,10 @@
 # The local stack
 
-One Engine on one machine, for development and testing before anything goes to staging. For the end-to-end deployment guide across local, staging and production, see [deployment.md](deployment.md); cross-repo local setup lives in [orbyn-doc](https://github.com/orbyn-dev/orbyn-doc). It is invite-only like staging and the 8-character email codes appear in the worker log, so nothing is mailed. **Test data only: never real accounts or real user data, and never expose these ports.** Staging is deployed by the owner; see [staging.md](staging.md).
+One Engine on one machine, for development and testing before anything goes to staging. For the end-to-end deployment guide across local, staging and production, see [deployment.md](deployment.md); cross-repo local setup lives in [orbyn-doc](https://github.com/orbyn-dev/orbyn-doc). It is invite-only like staging and defaults to logging 8-character verification codes without sending email. **Test data only: never real accounts or real user data, and never expose these ports.** Staging is deployed by the owner; see [staging.md](staging.md).
 
 ## Needs
 
-Docker with its daemon running, and about 2 GB of disk for the image and the database. Nothing else: the stack builds from this checkout.
+Install Docker with Compose v2 and start the daemon. Use Bash and curl for the local scripts. The build runs inside Docker. Allow extra disk space for Rust build caches and Postgres.
 
 ## Make it, once
 
@@ -13,6 +13,8 @@ scripts/local.sh setup
 ```
 
 This builds the image and writes `.env.local` (ignored by Git) with a sign-in secret (`ORBYN_AUTH_SETUP`). Keep that file: a new secret makes every password made under the old one unusable. The secret is never printed.
+
+For opt-in delivery to a controlled test inbox, add the [Gmail SMTP settings](mail.md) to `.env.local` and run `scripts/local.sh up`. The code-reading commands and local stack end-to-end test below require the default log mode. Keep that test away from a real relay.
 
 ## Start, check, stop
 
@@ -65,6 +67,8 @@ For sibling services such as Orbyn Compute running on the same machine or privat
 - `ORBYN_INTERNAL_ADDR` (for example `127.0.0.1:8082` or `0.0.0.0:8081` in `.env.local`): binds a separate router that is never mounted on the public listener and serves `POST /internal/v1/sessions/check` (4 KiB body limit). The check is read-only and does not extend session expiry (`expires_at`) or update `last_seen_at`.
 - `ORBYN_INTERNAL_TOKEN` (optional in `.env.local`): when set, requests must carry a matching `x-orbyn-internal-token` header (`401 unauthorized` otherwise). The server refuses to start if `ORBYN_INTERNAL_TOKEN` is set without `ORBYN_INTERNAL_ADDR`.
 
-## What it does not have
+When both services run in containers, [connect Engine and Compute over a private Docker network](https://github.com/orbyn-dev/orbyn-doc/blob/main/docs/local-setup.md#4-orbyn-compute). Set a matching token on both services. Keep port 8081 unpublished.
 
-No key service (`/v1/keychain/service-key` answers 503), no tunnel, no real mail. Those are staging's (see [staging.md](staging.md)).
+## Local limitations
+
+The local stack omits the key service and tunnel. The service-key endpoint returns 503. Mail defaults to test logs. Use [SMTP delivery](mail.md) only with controlled test accounts. See [staging](staging.md) for the hosted configuration.

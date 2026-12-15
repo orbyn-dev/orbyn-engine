@@ -579,7 +579,7 @@ fn expiry_warning(path: &str, cn: &str, not_after: Option<i64>, now: i64) -> Opt
 }
 
 /// Accepts only a URL that makes lettre require TLS: `smtps://`, or `smtp://` with `tls=required`
-/// as a setting of its own (more than one is fine only if every one says `required`). The address
+/// as a single setting of its own. Like lettre, reject even identical duplicates. The address
 /// is read the way lettre reads it, so a `tls=required` after a `#`, or inside another setting,
 /// does not count. Each refusal is the designed message for the mistake; none shows the password.
 fn require_tls(url: &str) -> Result<(), String> {
@@ -599,14 +599,31 @@ fn require_tls(url: &str) -> Result<(), String> {
     // An `@` after the authority means a password with a `#`, `?` or `/` in it was split there, and
     // even the host the address names is doubtful: it is no address.
     let base = shown_base(url, &parsed).ok_or_else(not_an_address)?;
-    if parsed.scheme() == "smtps" {
-        return Ok(());
-    }
+    // Check decoded keys before either scheme can return success. For example,
+    // lettre treats `%74ls` and `tls` as the same key, including on implicit TLS.
     let values: Vec<String> = parsed
         .query_pairs()
         .filter(|(key, _)| key == "tls")
         .map(|(_, value)| value.into_owned())
         .collect();
+    if values.len() > 1 {
+        if parsed.scheme() == "smtps" {
+            return Err(format!(
+                "{OPERATOR_ERROR}ORBYN_SMTP_URL has more than one tls= setting\n  Remove the tls= settings. smtps:// already requires TLS."
+            ));
+        }
+        let shown: Vec<String> = values
+            .iter()
+            .map(|value| format!("tls={}", printable(value)))
+            .collect();
+        return Err(format!(
+            "{OPERATOR_ERROR}ORBYN_SMTP_URL has more than one tls= setting ({})\n  Keep one: ?tls=required",
+            shown.join(", ")
+        ));
+    }
+    if parsed.scheme() == "smtps" {
+        return Ok(());
+    }
     if values.is_empty() {
         // Where did the person put it? After a `#`, inside another setting, or nowhere.
         let wanted = "tls=required";
@@ -633,24 +650,7 @@ fn require_tls(url: &str) -> Result<(), String> {
             parsed.host_str().unwrap_or_default()
         ));
     }
-    let mut distinct: Vec<String> = Vec::new();
-    for value in &values {
-        let value = value.to_ascii_lowercase();
-        if !distinct.contains(&value) {
-            distinct.push(value);
-        }
-    }
-    if distinct.len() > 1 {
-        let shown: Vec<String> = values
-            .iter()
-            .map(|value| format!("tls={}", printable(value)))
-            .collect();
-        return Err(format!(
-            "{OPERATOR_ERROR}ORBYN_SMTP_URL has more than one tls= setting ({})\n  Keep one: ?tls=required",
-            shown.join(", ")
-        ));
-    }
-    if distinct[0] != "required" {
+    if values[0] != "required" {
         return Err(format!(
             "{OPERATOR_ERROR}ORBYN_SMTP_URL asks for tls={}, which can send mail without encryption\n  Orbyn only sends mail over TLS. Use tls=required, or use smtps://.",
             printable(&values[0])
@@ -872,14 +872,24 @@ mod tests {
         ] {
             assert!(!url_error(url).contains("hunter2"), "{url}");
         }
-        // Several tls= settings that all say required are fine.
-        assert!(
-            Smtp::new(
-                "smtp://mail.example.com?tls=required&tls=REQUIRED",
-                "hello@example.com",
-                None
-            )
-            .is_ok()
+        // Duplicate keys are ambiguous even when their values agree.
+        for (key, value) in [
+            ("tls", "required"),
+            ("tls", "REQUIRED"),
+            ("%74ls", "required"),
+        ] {
+            assert_eq!(
+                url_error(&format!(
+                    "smtp://u:hunter2@mail.example.com?tls=required&{key}={value}"
+                )),
+                format!(
+                    "error: ORBYN_SMTP_URL has more than one tls= setting (tls=required, tls={value})\n  Keep one: ?tls=required"
+                )
+            );
+        }
+        assert_eq!(
+            url_error("smtps://u:hunter2@mail.example.com?tls=required&tls=required"),
+            "error: ORBYN_SMTP_URL has more than one tls= setting\n  Remove the tls= settings. smtps:// already requires TLS."
         );
     }
 
@@ -1139,7 +1149,9 @@ mod tests {
                         let reply: &[u8] = if upper.starts_with("EHLO") && !tls && !implicit {
                             b"250-test\r\n250 STARTTLS\r\n"
                         } else if upper.starts_with("EHLO") {
-                            b"250 test\r\n"
+                            b"250-test\r\n250 AUTH PLAIN\r\n"
+                        } else if tls && upper.starts_with("AUTH PLAIN ") {
+                            b"235 authenticated\r\n"
                         } else if upper.starts_with("STARTTLS") {
                             if stream.write_all(b"220 go ahead\r\n").await.is_err() {
                                 return;
@@ -1258,6 +1270,33 @@ mod tests {
         let file = PemFile::new(&pki.ca_pem);
         send(&url, Some(file.path())).await.expect("trusted CA");
         assert!(delivered(&server));
+    }
+
+    #[tokio::test]
+    async fn relay_decodes_credentials_and_authenticates_only_after_starttls() {
+        let pki = pki("Orbyn test CA");
+        let server = tls_server(&pki, false).await;
+        let file = PemFile::new(&pki.ca_pem);
+        let url = format!(
+            "smtp://relay%40example.com:fake%3Ap%40ss%2F@127.0.0.1:{}?tls=required",
+            server.port
+        );
+        send(&url, Some(file.path()))
+            .await
+            .expect("authenticated relay");
+        assert!(delivered(&server));
+        let commands = server.commands.lock().expect("log");
+        let start = commands.iter().position(|s| s == "STARTTLS").expect("TLS");
+        let auth = commands
+            .iter()
+            .position(|s| s.starts_with("AUTH "))
+            .expect("AUTH");
+        assert!(start < auth);
+        // SASL PLAIN for the synthetic relay@example.com and fake:p@ss/ fixture.
+        assert_eq!(
+            commands[auth],
+            "AUTH PLAIN AHJlbGF5QGV4YW1wbGUuY29tAGZha2U6cEBzcy8="
+        );
     }
 
     #[tokio::test]

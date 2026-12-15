@@ -58,6 +58,12 @@ services:
       disable: true
     environment:
       DATABASE_URL: postgres://orbyn@postgres:5432/orbyn
+      ORBYN_AUTH_SETUP: ${ORBYN_AUTH_SETUP:-}
+      ORBYN_ACCOUNT_URL: ${ORBYN_ACCOUNT_URL:-}
+      ORBYN_ENV: ${ORBYN_ENV:-}
+      ORBYN_MAIL: ${ORBYN_MAIL:-}
+      ORBYN_SMTP_URL: ${ORBYN_SMTP_URL:-}
+      ORBYN_MAIL_FROM: ${ORBYN_MAIL_FROM:-}
     depends_on:
       migrate:
         condition: service_completed_successfully

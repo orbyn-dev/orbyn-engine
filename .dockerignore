@@ -4,3 +4,4 @@ target/
 *.log
 .env
 .env.staging
+.env.local

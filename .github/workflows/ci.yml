@@ -31,12 +31,7 @@ jobs:
   # and manual runs, and any path this does not recognise, run everything.
   changes:
     name: Changes
-    # Runs on the organisation's self-hosted runners only when the repository variable CI_RUNNER is 'local'; with it
-    # unset this is `ubuntu-24.04`, as before. This check sends our own fork pull requests to hosted runners; the real
-    # boundary is a private repository plus the runner group, because a fork's pull request runs its own copy of this
-    # file and can name any runner. The same line is on every job that moved (`changes`, `lint`, `audit`). Docker,
-    # service containers, macOS and Windows stay hosted.
-    runs-on: ${{ vars.CI_RUNNER == 'local' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","orbyn-local"]') || 'ubuntu-24.04' }}
+    runs-on: ubuntu-24.04
     outputs:
       rust: ${{ steps.scope.outputs.rust }}
       platform: ${{ steps.scope.outputs.platform }}
@@ -66,7 +61,7 @@ jobs:
           platform='^(Cargo\.(toml|lock)$|rust-toolchain\.toml$|\.cargo/|crates/[^/]+/(Cargo\.toml|build\.rs)$|crates/orbyn-cli/|\.github/workflows/)'
           # The image builds every crate except the WebAssembly one, with the migrations.
           docker='^(docker/|compose\.yaml$|\.dockerignore$|migrations/|Cargo\.(toml|lock)$|rust-toolchain\.toml$|\.cargo/|\.github/workflows/)'
-          audit='^(Cargo\.(toml|lock)$|crates/[^/]+/Cargo\.toml$|\.cargo/audit\.toml$|\.github/workflows/)'
+          audit='^(Cargo\.(toml|lock)$|rust-toolchain\.toml$|crates/[^/]+/Cargo\.toml$|\.cargo/audit\.toml$|\.github/workflows/)'
           # scripts/ holds the title checker, which the title workflow runs.
           known="$rust|$docker|^scripts/"
           code=$(printf '%s\n' "$files" | grep -Ev "$docs" | grep -v '^$' || true)
@@ -89,8 +84,7 @@ jobs:
   lint:
     name: Cheap checks
     needs: changes
-    # Local runners behind CI_RUNNER, never for a fork pull request: see `changes`.
-    runs-on: ${{ vars.CI_RUNNER == 'local' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","orbyn-local"]') || 'ubuntu-24.04' }}
+    runs-on: ubuntu-24.04
     env:
       RUST: ${{ needs.changes.outputs.rust }}
       MIGRATIONS: ${{ needs.changes.outputs.migrations }}
@@ -224,11 +218,7 @@ jobs:
     name: Rust (${{ matrix.os }})
     needs: [changes, lint]
     if: ${{ !cancelled() }}
-    # Only the windows-2022 entry can go to the self-hosted Windows runners (group orbyn-local-windows), and only when the
-    # repository variable CI_RUNNER_WINDOWS is 'local'; macos-15 and an unset variable give `matrix.os`, as before. The matrix
-    # values, and so the job names, do not change. The fork check is the one on the Linux jobs and is NOT a security boundary:
-    # a fork's pull request runs its own copy of this file. The real boundary is a private repository plus the runner group.
-    runs-on: ${{ matrix.os == 'windows-2022' && vars.CI_RUNNER_WINDOWS == 'local' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","windows","orbyn-win"]') || matrix.os }}
+    runs-on: ${{ matrix.os }}
     env:
       RUN: ${{ needs.changes.outputs.platform }}
     strategy:
@@ -267,8 +257,7 @@ jobs:
     name: Security audit
     needs: [changes, lint]
     if: ${{ !cancelled() }}
-    # Local runners behind CI_RUNNER, never for a fork pull request: see `changes`.
-    runs-on: ${{ vars.CI_RUNNER == 'local' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","orbyn-local"]') || 'ubuntu-24.04' }}
+    runs-on: ubuntu-24.04
     env:
       RUN: ${{ needs.changes.outputs.audit }}
     steps:
@@ -288,13 +277,24 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # `cargo audit` is a cargo subcommand, so cargo must exist. The hosted image has it; a self-hosted runner does not.
       - if: env.RUN == 'true'
         uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
       - if: env.RUN == 'true'
         uses: taiki-e/install-action@3a3daafd3b7f23b8f65d9f5ba2db203fb59b79e2 # v2.90.2
         with:
           tool: cargo-audit
+      - name: Guard the stable-only RUSTSEC-2026-0620 exception
+        if: env.RUN == 'true'
+        shell: python
+        run: |
+          import tomllib
+          from pathlib import Path
+
+          channel = tomllib.loads(Path("rust-toolchain.toml").read_text())["toolchain"]["channel"]
+          packages = tomllib.loads(Path("Cargo.lock").read_text())["package"]
+          versions = sorted(p["version"] for p in packages if p["name"] == "curve25519-dalek")
+          if channel != "stable" or versions != ["4.1.3", "5.1.0"]:
+              raise SystemExit("Review RUSTSEC-2026-0620 before changing the Rust channel or dalek versions.")
       # The audit reads Cargo.lock only, so it needs any cargo: not the pinned toolchain's components and wasm target.
       - if: env.RUN == 'true'
         env:
