@@ -345,7 +345,7 @@ async fn signup_dispatch_checks_the_live_code_and_allows_resending_same_code() {
         "DELETE FROM signup_codes WHERE email=$1",
     ] {
         let address = email();
-        let _id = start_as(&s, &address, "pw").await;
+        let _id = start_as(&s, &address, &Uuid::new_v4().to_string()).await;
         sqlx::query(stale)
             .bind(normalized(&address))
             .execute(s.db.pool())
