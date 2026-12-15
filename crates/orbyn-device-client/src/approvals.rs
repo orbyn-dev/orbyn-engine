@@ -321,11 +321,35 @@ impl<A: DeviceApi, S: KeyStore, C: Clock> DeviceClient<A, S, C> {
 
     /// The approval a trusted device started for this device, if there is one.
     pub async fn pending_approval(&self) -> Result<Option<wire::PendingApproval>, DeviceError> {
-        let response = self
-            .authed(Method::Get, "/v1/devices/current", None)
-            .await?;
-        let current: wire::CurrentDevice = parse(&response.body)?;
-        Ok(current.approval)
+        Ok(self.current_device().await?.approval)
+    }
+
+    /// Read enrollment even when there is no approval. Missing capabilities never imply
+    /// email approval. A trusted device still has to verify peer keys separately.
+    pub async fn current_device(&self) -> Result<wire::CurrentDevice, DeviceError> {
+        let binding = || {
+            let identity = self.store().load()?.ok_or(DeviceError::NotSignedIn)?;
+            let session = identity.session.ok_or(DeviceError::NotSignedIn)?;
+            Ok::<_, DeviceError>((identity.account_id, identity.device_id, session.token))
+        };
+        let before = binding()?;
+        let response = self.authed(Method::Get, "/v1/devices/current", None).await;
+        // A host may erase local keys on AccountGone. An old session's error
+        // must be discarded just as strictly as a successful reply.
+        if before != binding()? {
+            return Err(crate::client::protocol());
+        }
+        let current: wire::CurrentDevice = parse(&response?.body)?;
+        if !current.device.current
+            || current.device.id != before.1
+            || current
+                .approval
+                .as_ref()
+                .is_some_and(|a| a.device_id != current.device.id)
+        {
+            return Err(crate::client::protocol());
+        }
+        Ok(current)
     }
 
     /// Joins the approval a trusted device started, sending this device's nonce while it holds

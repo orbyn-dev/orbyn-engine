@@ -54,8 +54,8 @@ impl DeviceApp {
     }
 }
 
-/// Whether a device may use the account. A device that signs in is `pending`
-/// until a trusted device approves it.
+/// Account enrollment only. Legacy sessions can still be pending.
+/// Trusted devices may still need signed pairing to open encrypted data.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
 #[ts(export)]

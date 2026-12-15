@@ -69,6 +69,14 @@ async fn only_pending_sessions_can_request_email_approval_and_valid_code_approve
     let b = &p.b_session;
     // Simulate a legacy pending device.
     set_pending(&s, &b["device_id"]).await;
+    let (status, pending) = s
+        .call(Method::GET, "/v1/devices/current", Some(token(b)), None)
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        pending["capabilities"],
+        json!({"version":1,"email_code":"approve","email_link":true,"signed_pairing":true})
+    );
     assert_eq!(
         s.call(Method::GET, "/v1/devices", Some(token(b)), None)
             .await
@@ -121,6 +129,10 @@ async fn only_pending_sessions_can_request_email_approval_and_valid_code_approve
         .call(Method::GET, "/v1/devices/current", Some(token(b)), None)
         .await;
     assert_eq!(current["device"]["state"], "trusted");
+    assert_eq!(
+        current["capabilities"],
+        json!({"version":1,"email_code":"unavailable","email_link":false,"signed_pairing":true})
+    );
     // The newly approved device can now call trusted endpoints.
     assert_eq!(
         s.call(Method::GET, "/v1/devices", Some(token(b)), None)

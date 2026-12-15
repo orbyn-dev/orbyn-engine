@@ -5886,6 +5886,10 @@ async fn while_a_deletion_is_scheduled_the_account_works_but_cannot_be_locked_ou
             .await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(current["deletion_scheduled_at"], body["deletes_at"]);
+        assert_eq!(
+            current["capabilities"],
+            json!({"version":1,"email_code":"unavailable","email_link":false,"signed_pairing":false})
+        );
     }
     let (status, _) = server
         .call(Method::GET, "/v1/devices", Some(token(&p.a_session)), None)

@@ -17,6 +17,20 @@ fn digits() -> Result<String> {
 }
 
 impl Accounts {
+    fn approval_link_origin(&self) -> Option<&str> {
+        let base = self.account_url.as_deref()?;
+        let url = url::Url::parse(base).ok()?;
+        let local = matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
+        (url.origin().ascii_serialization() == base
+            && (url.scheme() == "https" || (local && url.scheme() == "http")))
+            .then_some(base)
+    }
+
+    /// Whether a pending device can request a link for this deployment.
+    pub fn approval_link_configured(&self) -> bool {
+        self.approval_link_origin().is_some()
+    }
+
     fn approval_digest(&self, session: &Session, id: Uuid, code: &str) -> [u8; 32] {
         let mut data = Vec::with_capacity(72);
         for key in [session.account_id, session.device_id, session.id, id] {
@@ -79,16 +93,8 @@ impl Accounts {
             }
             "link" => {
                 let base = self
-                    .account_url
-                    .as_deref()
+                    .approval_link_origin()
                     .ok_or(AccountError::InvalidRequest)?;
-                let url = url::Url::parse(base).map_err(|_| AccountError::InvalidRequest)?;
-                let local = matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
-                if url.origin().ascii_serialization() != base
-                    || !(url.scheme() == "https" || (local && url.scheme() == "http"))
-                {
-                    return Err(AccountError::InvalidRequest);
-                }
                 (
                     Kind::ApprovalLink,
                     format!("{base}/#approve-device={}", session.device_id),

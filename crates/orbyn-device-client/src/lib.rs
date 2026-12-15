@@ -38,7 +38,9 @@ pub use orbyn_client::{
     Engine, Fields, Local, Peer, PendingApproval, Quarantined, RefusedEnvelope, RejectedFields,
     Snapshot, Stamp, Trashed,
 };
-pub use orbyn_contracts::{DeviceRemoval, DeviceState};
+pub use orbyn_contracts::{
+    CurrentDevice, DeviceCapabilities, DeviceRemoval, DeviceState, EmailCodeAction,
+};
 // The names Engineering gives its zone and record, and the settings type that holds them, so the
 // app never spells them by hand. `orbyn-engineering` does not depend on this crate.
 pub use orbyn_engineering::{
