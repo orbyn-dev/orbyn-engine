@@ -315,7 +315,10 @@ async fn engineering_grants_require_signed_app_and_live_parent_and_bound_concurr
     );
 
     let address = email();
-    let upload = server.registration_upload(&address, b"pw").await;
+    let password = Uuid::new_v4().simple().to_string();
+    let upload = server
+        .registration_upload(&address, password.as_bytes())
+        .await;
     let keys = DeviceKeys::generate().expect("keys");
     let label = labelled("Workbench", "engineering");
     let (status, pending) = server
@@ -327,7 +330,9 @@ async fn engineering_grants_require_signed_app_and_live_parent_and_bound_concurr
     assert_eq!(status, StatusCode::CREATED);
     let parent = token(&signed_in);
     let other = DeviceKeys::generate().expect("keys");
-    let (_, pending) = server.login_labelled(&address, b"pw", &other, &label).await;
+    let (_, pending) = server
+        .login_labelled(&address, password.as_bytes(), &other, &label)
+        .await;
     assert_eq!(pending["device_state"], "pending");
     assert_eq!(
         native_grant(&app, token(&pending), "{}").await.0,
