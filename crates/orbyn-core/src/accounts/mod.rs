@@ -33,6 +33,7 @@ mod second_factor;
 pub mod secrets;
 mod service;
 mod sessions;
+pub mod support;
 pub mod totp;
 /// How long a deleted account's tombstone is kept, in days. A session lasts at most a year, so a
 /// device offline for longer would be signed out by expiry anyway.
@@ -435,6 +436,7 @@ pub struct Accounts {
     trace: Option<Arc<std::sync::Mutex<Vec<&'static str>>>>,
     /// Where the account site is served, for the cancel link in the deletion email.
     account_url: Option<String>,
+    support_environment: Option<&'static str>,
     /// Whether sign-up needs an invite. **`Invite` unless set**, so a service built without the
     /// mode fails closed; the server sets it from `ORBYN_SIGNUP` (also `invite` by default), and a
     /// test that signs people up asks for `Open`.

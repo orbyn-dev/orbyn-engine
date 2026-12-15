@@ -15,6 +15,7 @@ impl Accounts {
             clock: Clock(Arc::new(|| u64::try_from(unix_now_secs()).unwrap_or(0))),
             trace: None,
             account_url: None,
+            support_environment: None,
             signup: crate::SignupMode::Invite,
             policy: SignupPolicy::default(),
         }
@@ -29,6 +30,7 @@ impl Accounts {
             clock: Clock(Arc::new(|| u64::try_from(unix_now_secs()).unwrap_or(0))),
             trace: None,
             account_url: None,
+            support_environment: None,
             signup: crate::SignupMode::Invite,
             policy: SignupPolicy::default(),
         }

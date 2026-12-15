@@ -72,7 +72,11 @@ impl Accounts {
     }
 
     /// Queue a review link or an eight-digit approval code to the account's existing address.
-    pub async fn send_approval_email(&self, session: &Session, method: &str) -> Result<()> {
+    pub async fn send_approval_email(
+        &self,
+        session: &Session,
+        method: &str,
+    ) -> Result<Option<crate::accounts::support::Reference>> {
         let mut tx = self.pool.begin().await?;
         let to = Self::pending_email(&mut tx, session).await?;
         sqlx::query("DELETE FROM device_approval_emails WHERE account_id=$1 AND sent_at<=clock_timestamp()-interval '1 hour'")
@@ -133,8 +137,9 @@ impl Accounts {
             id,
         )
         .await?;
+        let reference = self.issue_reference(&mut tx, id, kind.as_str()).await?;
         tx.commit().await?;
-        Ok(())
+        Ok(reference)
     }
 
     /// Consume one challenge, approve the legacy pending device, and return the account email
@@ -176,6 +181,10 @@ impl Accounts {
         if !valid {
             tx.commit().await?;
             return Err(AccountError::InvalidEmailCode);
+        }
+        if self.support_environment.is_some() {
+            sqlx::query("UPDATE device_support_references SET consumed_at=clock_timestamp() WHERE request_id=$1 AND expires_at>now()")
+                .bind(id).execute(&mut *tx).await?;
         }
         sqlx::query(
             "UPDATE devices SET state = 'trusted'
