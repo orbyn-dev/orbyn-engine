@@ -226,17 +226,20 @@ impl FromRequestParts<AppState> for Authed {
 
     async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, Failure> {
         let accounts = service(state)?;
-        let token = parts
-            .headers
-            .get(header::AUTHORIZATION)
-            .and_then(|v| v.to_str().ok())
-            .and_then(|v| {
-                let (scheme, token) = v.split_once(' ')?;
-                scheme.eq_ignore_ascii_case("bearer").then_some(token)
-            })
-            .ok_or(AccountError::Unauthorized)?;
+        let token = bearer(&parts.headers)?;
         Ok(Self(accounts.authenticate(token).await?))
     }
+}
+
+pub(crate) fn bearer(headers: &axum::http::HeaderMap) -> Answer<&str> {
+    headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| {
+            let (scheme, token) = v.split_once(' ')?;
+            scheme.eq_ignore_ascii_case("bearer").then_some(token)
+        })
+        .ok_or(Failure::Account(AccountError::Unauthorized))
 }
 
 pub(super) fn bytes(text: &str) -> Answer<Vec<u8>> {

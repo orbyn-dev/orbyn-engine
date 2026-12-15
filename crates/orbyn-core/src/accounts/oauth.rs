@@ -9,6 +9,9 @@ pub const CLIENT: &str = "compute-web";
 pub const SCOPE: &str = "compute:read";
 pub const CODE_SECONDS: i32 = 60;
 const GRANT_SECONDS: i32 = 900;
+const ENGINEERING: &str = "engineering";
+const ENGINEERING_SECONDS: i32 = 60;
+const MAX_ENGINEERING_GRANTS: i64 = 8;
 const PREFIX: &str = "ocw_";
 
 /// Registration is explicit. No URL normalization, wildcard or caller-selected origin.
@@ -157,6 +160,66 @@ impl Accounts {
         Ok((token, expires_in))
     }
 
+    /// The native workbench can read Hub status without forwarding its Engine session.
+    /// Only the app signed at device enrollment counts. Checking never renews the parent.
+    pub async fn engineering_compute(
+        &self,
+        client: WebClient,
+        bearer: &str,
+    ) -> Result<(String, i32)> {
+        let session = self.check_session(bearer).await?;
+        let mut tx = self.pool.begin().await?;
+        // Serialize the cap per session, including simultaneous requests by local tools.
+        sqlx::query_scalar::<_, Uuid>(
+            "SELECT s.id FROM sessions s
+             JOIN devices d ON d.id=s.device_id AND d.account_id=s.account_id
+             WHERE s.id=$1 AND s.revoked_at IS NULL
+               AND LEAST(s.expires_at,s.hard_expires_at)>clock_timestamp()
+               AND d.state='trusted' AND d.app=$2 FOR UPDATE OF s",
+        )
+        .bind(session.id)
+        .bind(ENGINEERING)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or(AccountError::Unauthorized)?;
+        sqlx::query("DELETE FROM oauth_grants WHERE expires_at <= now()")
+            .execute(&mut *tx)
+            .await?;
+        let active: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM oauth_grants
+             WHERE session_id=$1 AND client_id=$2 AND expires_at>clock_timestamp()",
+        )
+        .bind(session.id)
+        .bind(ENGINEERING)
+        .fetch_one(&mut *tx)
+        .await?;
+        if active >= MAX_ENGINEERING_GRANTS {
+            return Err(AccountError::TooManyAttempts);
+        }
+        let token = random_secret(PREFIX)?;
+        let expires_in = sqlx::query_scalar(
+            "INSERT INTO oauth_grants (token_digest, session_id, client_id, redirect_uri, scope, expires_at)
+             SELECT $1, s.id, $2, $3, $4,
+                    LEAST(s.expires_at,s.hard_expires_at,statement_timestamp()+make_interval(secs => $5))
+             FROM sessions s JOIN devices d ON d.id=s.device_id AND d.account_id=s.account_id
+             WHERE s.id=$6 AND s.revoked_at IS NULL
+               AND LEAST(s.expires_at,s.hard_expires_at)>statement_timestamp()
+               AND d.state='trusted' AND d.app=$2
+             RETURNING ceil(extract(epoch FROM expires_at - statement_timestamp()))::int",
+        )
+        .bind(digest(&token))
+        .bind(ENGINEERING)
+        .bind(client.redirect_uri)
+        .bind(SCOPE)
+        .bind(f64::from(ENGINEERING_SECONDS))
+        .bind(session.id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or(AccountError::Unauthorized)?;
+        tx.commit().await?;
+        Ok((token, expires_in))
+    }
+
     pub async fn check_web(&self, client: WebClient, token: &str) -> Result<(Uuid, i32)> {
         if !token.starts_with(PREFIX) || token.len() != PREFIX.len() + 43 {
             return Err(AccountError::Unauthorized);
@@ -165,7 +228,8 @@ impl Accounts {
             "SELECT s.account_id, ceil(extract(epoch FROM LEAST(g.expires_at,s.expires_at,s.hard_expires_at)-now()))::int
              FROM oauth_grants g JOIN sessions s ON s.id=g.session_id
              JOIN devices d ON d.id=s.device_id AND d.account_id=s.account_id
-             WHERE g.token_digest=$1 AND g.client_id=$2 AND g.redirect_uri=$3 AND g.scope=$4
+             WHERE g.token_digest=$1 AND g.redirect_uri=$3 AND g.scope=$4
+               AND (g.client_id=$2 OR (g.client_id=$5 AND d.app=$5))
                AND s.revoked_at IS NULL AND d.state='trusted'
                AND LEAST(g.expires_at,s.expires_at,s.hard_expires_at)>now()",
         )
@@ -173,6 +237,7 @@ impl Accounts {
         .bind(CLIENT)
         .bind(client.redirect_uri)
         .bind(SCOPE)
+        .bind(ENGINEERING)
         .fetch_optional(&self.pool)
         .await?
         .ok_or(AccountError::Unauthorized)

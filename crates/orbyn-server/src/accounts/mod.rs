@@ -15,7 +15,7 @@ mod support;
 
 use support::{Answer, bytes, fixed, id, new_device, wire_device, wire_session};
 pub(crate) use support::{
-    Authed, Body, Caller, Failure, encode, service, time, wire_app, wire_state,
+    Authed, Body, Caller, Failure, bearer, encode, service, time, wire_app, wire_state,
 };
 
 pub(crate) fn routes() -> Router<AppState> {

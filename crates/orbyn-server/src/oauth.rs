@@ -1,6 +1,6 @@
 //! Account owns navigation and state. Engine only returns a code to the registered origin.
 use crate::AppState;
-use crate::accounts::{Authed, Body, Failure, service};
+use crate::accounts::{Authed, Body, Failure, bearer, service};
 use axum::{
     Form, Json, Router,
     extract::State,
@@ -15,6 +15,7 @@ pub(crate) fn routes() -> Router<AppState> {
         .route("/v1/oauth/authorize", post(authorize))
         .route("/v1/oauth/token", post(exchange))
         .route("/v1/oauth/revoke", post(revoke))
+        .route("/v1/oauth/engineering-compute", post(engineering_compute))
         .layer(axum::middleware::map_response(no_store))
 }
 
@@ -87,12 +88,34 @@ async fn exchange(
     let (access_token, expires_in) = service(&state)?
         .exchange_web(client, &req.code, &req.code_verifier)
         .await?;
-    Ok(Json(wire::WebToken {
+    Ok(grant(access_token, expires_in))
+}
+
+async fn engineering_compute(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Body(body): Body<serde_json::Value>,
+) -> Result<Json<wire::WebToken>, Failure> {
+    if headers.contains_key(header::ORIGIN)
+        || headers.get_all(header::AUTHORIZATION).iter().count() != 1
+        || !body.as_object().is_some_and(|object| object.is_empty())
+    {
+        return Err(Failure::BadRequest);
+    }
+    let client = state.compute_web.ok_or(Failure::BadRequest)?;
+    let (access_token, expires_in) = service(&state)?
+        .engineering_compute(client, bearer(&headers)?)
+        .await?;
+    Ok(grant(access_token, expires_in))
+}
+
+fn grant(access_token: String, expires_in: i32) -> Json<wire::WebToken> {
+    Json(wire::WebToken {
         access_token,
         token_type: "Bearer".into(),
         expires_in,
         scope: SCOPE.into(),
-    }))
+    })
 }
 
 async fn revoke(
