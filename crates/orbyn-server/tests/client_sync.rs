@@ -444,8 +444,13 @@ async fn two_devices_sync_encrypted_tasks_through_the_server() {
     let a_session = server.sign_up(&email, &a_keys).await;
     let b_keys = DeviceKeys::generate().expect("keys");
     let b_session = server.sign_in(&email, &b_keys).await;
+    orbyn_core::sqlx::query("UPDATE devices SET state = 'pending' WHERE id = $1")
+        .bind(Uuid::parse_str(&b_session.device_id).expect("uuid"))
+        .execute(server.db.pool())
+        .await
+        .expect("set pending");
 
-    // A pending device has no keychain.
+    // A legacy pending device has no keychain.
     let (status, body) = server
         .call(
             Method::GET,

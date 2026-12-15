@@ -1,4 +1,4 @@
-//! Pending-device email assistance, separate from signed device approval.
+//! Pending-device email approval, separate from signed SAS peer pairing.
 use super::*;
 use serde::Deserialize;
 
@@ -27,11 +27,12 @@ pub(super) async fn send(
 
 pub(super) async fn verify(
     State(state): State<AppState>,
+    Caller(client): Caller,
     Authed(session): Authed,
     Body(body): Body<Verify>,
 ) -> Answer<Json<serde_json::Value>> {
     let (email, trusted_devices) = service(&state)?
-        .verify_approval_email(&session, &body.code)
+        .verify_approval_email(&client, &session, &body.code)
         .await?;
     Ok(Json(
         serde_json::json!({"email": email, "trusted_devices": trusted_devices}),

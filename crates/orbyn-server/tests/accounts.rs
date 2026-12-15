@@ -584,8 +584,16 @@ fn token(session: &Value) -> &str {
     session["token"].as_str().expect("token")
 }
 
-/// Two accounts' worth of setup: a signed-up account with device A, and device B
-/// signed in and pending.
+async fn set_pending(server: &Server, device_id: &Value) {
+    orbyn_core::sqlx::query("UPDATE devices SET state = 'pending' WHERE id = $1")
+        .bind(uuid_of(device_id))
+        .execute(server.db.pool())
+        .await
+        .expect("set pending");
+}
+
+/// Two devices on one account: device A from sign-up, and device B signed in as trusted
+/// (not yet SAS-paired).
 struct Pair {
     email: String,
     a: DeviceKeys,
@@ -601,7 +609,7 @@ async fn pair(server: &Server) -> Pair {
     let a_session = server.register(&email, b"correct horse", &a).await;
     let b = DeviceKeys::generate().expect("keys");
     let b_session = server.login(&email, b"correct horse", &b).await;
-    assert_eq!(b_session["device_state"], "pending");
+    assert_eq!(b_session["device_state"], "trusted");
     Pair {
         email,
         account_id: uuid_of(&a_session["account_id"]),
@@ -1284,6 +1292,7 @@ async fn a_trusted_device_approves_a_new_one_by_comparing_codes() {
     let _turn = TURN.lock().await;
     let server = server().await;
     let p = pair(&server).await;
+    set_pending(&server, &p.b_session["device_id"]).await;
 
     // A pending device cannot see or change the account's devices.
     let (status, body) = server
@@ -1461,7 +1470,7 @@ async fn one_wrong_code_closes_the_approval_and_a_new_one_is_needed() {
             None,
         )
         .await;
-    assert_eq!(current["device"]["state"], "pending");
+    assert_eq!(current["device"]["state"], "trusted");
     assert_eq!(current["approval"], Value::Null);
 
     // A cancel closes one too; a new approval then works.
@@ -1591,6 +1600,7 @@ async fn a_bad_reveal_signature_or_time_is_refused() {
         )
         .await;
     assert_eq!(status, StatusCode::CONFLICT);
+    set_pending(&server, &p.b_session["device_id"]).await;
     let (status, body) = server
         .call(
             Method::POST,
@@ -1706,14 +1716,14 @@ async fn removing_a_device_needs_a_signature_and_ends_its_sessions() {
         (StatusCode::CONFLICT, &json!("last_trusted_device"))
     );
 
-    // The removed device's keys can sign in again, but only as a new pending device.
+    // The removed device's keys can sign in again as a new trusted device (new id, unapproved).
     let email: String = orbyn_core::sqlx::query_scalar("SELECT email FROM accounts WHERE id = $1")
         .bind(p.account_id)
         .fetch_one(server.db.pool())
         .await
         .expect("email");
     let again = server.login(&email, b"correct horse", &p.b).await;
-    assert_eq!(again["device_state"], "pending");
+    assert_eq!(again["device_state"], "trusted");
     assert_ne!(again["device_id"], p.b_session["device_id"]);
 }
 
@@ -1914,7 +1924,8 @@ async fn protection_settings_chain_over_http_and_a_conflict_shows_the_head() {
         );
         assert_eq!(conflict["head"], link, "{conflict}");
     }
-    // The pending device can neither write nor read; no session is 401.
+    // A legacy pending device can neither write nor read; no session is 401.
+    set_pending(&server, &p.b_session["device_id"]).await;
     let from_b = protection_body(&p.b_session, &p.b, "advanced", 2, &[5; 32], now);
     let (status, body) = post(&server, &p.b_session, from_b).await;
     assert_eq!(
@@ -2190,7 +2201,7 @@ async fn enrolling_needs_a_current_code_and_gives_ten_recovery_codes_once() {
     let phone = DeviceKeys::generate().expect("keys");
     assert_eq!(
         server.login(&email, b"pw", &phone).await["device_state"],
-        "pending"
+        "trusted"
     );
 
     // A wrong code does not turn it on.
@@ -2282,7 +2293,8 @@ async fn enrolling_again_replaces_a_pending_secret() {
 async fn only_a_trusted_device_can_enrol_confirm_or_disable() {
     let _turn = TURN.lock().await;
     let server = server().await;
-    let p = pair(&server).await; // device B is pending
+    let p = pair(&server).await;
+    set_pending(&server, &p.b_session["device_id"]).await; // legacy pending device
     let pending = token(&p.b_session);
     for (path, body) in [
         ("/v1/accounts/totp", proof(&p.b_session, &p.b, "enrol", "")),
@@ -2370,13 +2382,13 @@ async fn sign_in_waits_for_the_second_factor_and_a_code_completes_it() {
         );
     }
 
-    // A code from the app signs the device in as a pending device, like any new device. The
+    // A code from the app signs the device in as a trusted device, like any new device. The
     // enrolling code was this step's; the next step's is newer.
     let (status, session) = server
         .second_factor(&login_id, Some(&code_for(&p.secret, 1)), None)
         .await;
     assert_eq!(status, StatusCode::OK, "{session}");
-    assert_eq!(session["device_state"], "pending");
+    assert_eq!(session["device_state"], "trusted");
     assert_eq!(session["account_id"], p.session["account_id"]);
     let devices: i64 =
         orbyn_core::sqlx::query_scalar("SELECT count(*) FROM devices WHERE account_id = $1")
@@ -2942,7 +2954,7 @@ async fn disabling_needs_only_the_trusted_devices_signature_and_ends_the_second_
     let phone = DeviceKeys::generate().expect("keys");
     assert_eq!(
         server.login(&p.email, b"pw", &phone).await["device_state"],
-        "pending"
+        "trusted"
     );
     let (status, body) = disable(proof(&p.session, &p.laptop, "disable", "")).await;
     assert_eq!(
@@ -5576,9 +5588,10 @@ async fn scheduling_needs_the_devices_signature_trust_a_recent_sign_in_and_each_
     }
     assert_eq!(server.scheduled_at(account).await, None);
 
-    // A device that is not trusted cannot, even with its own valid signature.
+    // A device that is not trusted (legacy pending) cannot, even with its own valid signature.
     let phone = DeviceKeys::generate().expect("keys");
     let phone_session = server.login(&email, b"correct horse", &phone).await;
+    set_pending(&server, &phone_session["device_id"]).await;
     let answer = server
         .delete_account(
             &phone_session,
@@ -5990,8 +6003,7 @@ async fn any_trusted_device_cancels_with_its_signature_and_a_new_device_with_a_r
         .await;
     assert_eq!(status, StatusCode::NO_CONTENT);
 
-    // A new device, pending after a password sign-in: it cancels while that sign-in is recent
-    // and for nothing else.
+    // A legacy pending device cancels while that sign-in is recent and for nothing else.
     let (status, _) = server
         .delete_account(&p.a_session, delete_body(&p.a_session, &p.a, None, None))
         .await;
@@ -5999,7 +6011,8 @@ async fn any_trusted_device_cancels_with_its_signature_and_a_new_device_with_a_r
     let email = server.email_of(account).await;
     let new = DeviceKeys::generate().expect("keys");
     let new_session = server.login(&email, b"correct horse", &new).await;
-    assert_eq!(new_session["device_state"], "pending");
+    assert_eq!(new_session["device_state"], "trusted");
+    set_pending(&server, &new_session["device_id"]).await;
     let (status, answer) = server
         .delete_account(&new_session, delete_body(&new_session, &new, None, None))
         .await;
@@ -8067,7 +8080,8 @@ async fn a_token_registers_replaces_moves_and_is_refused_where_it_should_be() {
     }
     assert_eq!(digest.len(), 32);
 
-    // A pending device, no session, a provider that does not exist and bad tokens are refused.
+    // A legacy pending device, no session, a provider that does not exist and bad tokens are refused.
+    set_pending(&server, &p.b_session["device_id"]).await;
     let (status, body) = server.put_push(&p.b_session, "apns", "pending-token").await;
     assert_eq!(
         (status, &body["code"]),
@@ -9985,13 +9999,13 @@ async fn a_device_that_names_its_app_signs_it_and_the_list_shows_it() {
     assert_eq!(devices[0]["app"], "engineering");
     assert_eq!(devices[0]["name"], "Laptop");
 
-    // A new device signs in under the same rule and is listed with its label while pending.
+    // A new device signs in under the same rule and is listed with its label.
     let phone = DeviceKeys::generate().expect("keys");
     let (status, phone_session) = server
         .login_labelled(&email, b"pw", &phone, &labelled("Phone", "planner"))
         .await;
     assert_eq!(status, StatusCode::OK, "{phone_session}");
-    assert_eq!(phone_session["device_state"], "pending");
+    assert_eq!(phone_session["device_state"], "trusted");
     let devices = server.device_list(&session).await;
     let labels: Vec<_> = devices.iter().map(|d| d["app"].clone()).collect();
     assert!(labels.contains(&json!("planner")), "{labels:?}");
@@ -10104,7 +10118,7 @@ async fn a_device_with_no_label_still_signs_the_earlier_messages_and_has_none() 
     assert_eq!(devices[0]["app"], Value::Null);
     let phone = DeviceKeys::generate().expect("keys");
     let signed_in = server.login(&email, b"pw", &phone).await;
-    assert_eq!(signed_in["device_state"], "pending");
+    assert_eq!(signed_in["device_state"], "trusted");
     assert!(
         server
             .device_list(&session)

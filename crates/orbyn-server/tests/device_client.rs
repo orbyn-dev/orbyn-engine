@@ -232,12 +232,16 @@ async fn two_devices_sync_records_keys_and_a_conflict_through_the_real_server() 
     sign_up(&server, &a, &email).await;
     let b = server.device("Desktop");
     let outcome = b.sign_in(&email, &password()).await.expect("sign in");
-    assert!(
-        matches!(outcome, SignInOutcome::NeedsApproval(_)),
-        "{outcome:?}"
-    );
+    let SignInOutcome::SignedIn(info) = outcome else {
+        panic!("a new authenticated device is trusted: {outcome:?}");
+    };
 
-    // A pending device cannot sync.
+    // A legacy pending device cannot sync.
+    orbyn_core::sqlx::query("UPDATE devices SET state = 'pending' WHERE id = $1")
+        .bind(Uuid::parse_str(&info.device_id).expect("uuid"))
+        .execute(server.db.pool())
+        .await
+        .expect("set pending");
     let mut engine_b = b.open_engine(None).expect("engine");
     assert_eq!(
         b.sync_all(&mut engine_b).await.err(),

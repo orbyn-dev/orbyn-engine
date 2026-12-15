@@ -132,7 +132,7 @@ impl Mail {
 /// An email kind in plain words, for the log: from the kind name in a queue entry.
 pub fn kind_in_words(kind: &str) -> &'static str {
     match Kind::parse(kind) {
-        Some(Kind::ApprovalCode) => "device help code",
+        Some(Kind::ApprovalCode) => "device approval code",
         Some(Kind::ApprovalLink) => "device help link",
         Some(Kind::VerifyEmail) => "verification code",
         Some(Kind::SignUpAttempt) => "sign-up notice",

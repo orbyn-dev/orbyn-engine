@@ -261,9 +261,18 @@ impl Server {
             )
             .await;
         assert_eq!(status, StatusCode::OK, "{session}");
-        assert_eq!(session["device_state"], "pending");
+        assert_eq!(session["device_state"], "trusted");
         let device = Uuid::parse_str(session["device_id"].as_str().expect("id")).expect("uuid");
         (session["token"].as_str().expect("token").to_owned(), device)
+    }
+
+    /// Marks a device as legacy pending for tests of pending-device restrictions.
+    async fn set_pending(&self, device: Uuid) {
+        orbyn_core::sqlx::query("UPDATE devices SET state = 'pending' WHERE id = $1")
+            .bind(device)
+            .execute(self.db.pool())
+            .await
+            .expect("pending");
     }
 
     /// Trusts a device directly; the approval flow has its own tests.
@@ -395,8 +404,9 @@ async fn zones_and_records_over_http() {
         (StatusCode::BAD_REQUEST, &json!("invalid_request"))
     );
 
-    // A pending device of the same account is refused.
-    let (pending, _) = server.sign_in_new_device(&email).await;
+    // A legacy pending device of the same account is refused.
+    let (pending, pending_id) = server.sign_in_new_device(&email).await;
+    server.set_pending(pending_id).await;
     let (status, body) = server
         .call(Method::GET, &changes, Some(&pending), None)
         .await;
@@ -487,8 +497,9 @@ async fn another_device_hears_an_upload_on_another_replica() {
     b.hub.listening().await;
     let (email, laptop) = a.sign_up().await;
     let (phone, phone_id) = a.sign_in_new_device(&email).await;
+    a.set_pending(phone_id).await;
 
-    // A pending device is refused.
+    // A legacy pending device is refused.
     let mut socket = connect(&b).await;
     auth(&mut socket, &phone).await;
     let refused = next_json(&mut socket).await;
@@ -1076,6 +1087,7 @@ async fn the_service_key_route_refuses_what_the_key_service_cannot_stand_behind(
     // Nothing from a bad answer was kept: no envelope can name a certification.
     fake.set(Say::Good);
     let (phone_token, phone) = server.sign_in_new_device(&email).await;
+    server.set_pending(phone).await;
     let before = fake.calls();
     // A device the owner has not approved does not make the key service work.
     let (status, body) = ask_key(&server, &phone_token).await;
@@ -1244,8 +1256,9 @@ async fn service_envelopes_go_in_the_envelope_batch_and_empty_the_missing_list()
         StatusCode::NO_CONTENT
     );
     assert_eq!(missing().await.1["keys"], json!([]));
-    // A device that is not trusted is not told what the service lacks.
-    let (pending_phone, _) = server.sign_in_new_device(&email).await;
+    // A legacy pending device that is not trusted is not told what the service lacks.
+    let (pending_phone, pending_id) = server.sign_in_new_device(&email).await;
+    server.set_pending(pending_id).await;
     let (status, body) = server
         .call(
             Method::GET,
