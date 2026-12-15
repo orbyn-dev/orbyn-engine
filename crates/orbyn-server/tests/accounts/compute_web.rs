@@ -243,7 +243,25 @@ async fn compute_web_pkce_is_single_use_scoped_and_bound_to_a_live_trusted_sessi
             .0,
         StatusCode::UNAUTHORIZED
     );
-    let live = redeem(&app, &issue(&app, parent).await).await.1;
+    // Authorization renews the Account session. Shorten it afterwards so redemption
+    // must report the stored grant lifetime rather than the normal fifteen minutes.
+    let code = issue(&app, parent).await;
+    sqlx::query(
+        "UPDATE sessions SET expires_at=now()+interval '2 minutes'
+         WHERE account_id=$1 AND device_id=$2",
+    )
+    .bind(pair.account_id)
+    .bind(uuid_of(&pair.a_session["device_id"]))
+    .execute(server.db.pool())
+    .await
+    .expect("shorten parent session");
+    let (status, live) = redeem(&app, &code).await;
+    assert_eq!(status, StatusCode::OK);
+    let lifetime = live["expires_in"].as_i64().expect("issued lifetime");
+    assert!((1..=120).contains(&lifetime));
+    let (status, checked) = check(&internal, live["access_token"].as_str().expect("grant")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!((1..=lifetime).contains(&checked["expires_in"].as_i64().expect("remaining lifetime")));
     let unused = issue(&app, parent).await;
     assert!(
         server

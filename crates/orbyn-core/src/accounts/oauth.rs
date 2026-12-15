@@ -8,7 +8,7 @@ use zeroize::Zeroizing;
 pub const CLIENT: &str = "compute-web";
 pub const SCOPE: &str = "compute:read";
 pub const CODE_SECONDS: i32 = 60;
-pub const GRANT_SECONDS: i32 = 900;
+const GRANT_SECONDS: i32 = 900;
 const PREFIX: &str = "ocw_";
 
 /// Registration is explicit. No URL normalization, wildcard or caller-selected origin.
@@ -118,7 +118,7 @@ impl Accounts {
         client: WebClient,
         code: &str,
         verifier: &str,
-    ) -> Result<String> {
+    ) -> Result<(String, i32)> {
         if code.len() != 43
             || !(43..=128).contains(&verifier.len())
             || !verifier
@@ -129,7 +129,7 @@ impl Accounts {
         }
         let token = random_secret(PREFIX)?;
         // One SQL statement owns consumption and issuance, including concurrent redemptions.
-        let inserted = sqlx::query(
+        let expires_in = sqlx::query_scalar(
             "WITH used AS (
                 DELETE FROM oauth_codes
                 WHERE code_digest=$1 AND client_id=$2 AND redirect_uri=$3 AND scope=$4
@@ -141,7 +141,8 @@ impl Accounts {
                     LEAST(s.expires_at,s.hard_expires_at,now()+make_interval(secs => $7))
              FROM used JOIN sessions s ON s.id=used.session_id
              JOIN devices d ON d.id=s.device_id AND d.account_id=s.account_id
-             WHERE s.revoked_at IS NULL AND LEAST(s.expires_at,s.hard_expires_at)>now() AND d.state='trusted'",
+             WHERE s.revoked_at IS NULL AND LEAST(s.expires_at,s.hard_expires_at)>now() AND d.state='trusted'
+             RETURNING ceil(extract(epoch FROM expires_at - now()))::int",
         )
         .bind(digest(code))
         .bind(CLIENT)
@@ -150,12 +151,10 @@ impl Accounts {
         .bind(digest(verifier))
         .bind(digest(&token))
         .bind(f64::from(GRANT_SECONDS))
-        .execute(&self.pool)
-        .await?;
-        if inserted.rows_affected() != 1 {
-            return Err(AccountError::InvalidRequest);
-        }
-        Ok(token)
+        .fetch_optional(&self.pool)
+        .await?
+        .ok_or(AccountError::InvalidRequest)?;
+        Ok((token, expires_in))
     }
 
     pub async fn check_web(&self, client: WebClient, token: &str) -> Result<(Uuid, i32)> {

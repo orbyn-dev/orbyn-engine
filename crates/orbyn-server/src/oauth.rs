@@ -8,7 +8,7 @@ use axum::{
     routing::post,
 };
 use orbyn_contracts as wire;
-use orbyn_core::accounts::oauth::{CLIENT, CODE_SECONDS, GRANT_SECONDS, SCOPE, WebClient};
+use orbyn_core::accounts::oauth::{CLIENT, CODE_SECONDS, SCOPE, WebClient};
 
 pub(crate) fn routes() -> Router<AppState> {
     Router::new()
@@ -84,13 +84,13 @@ async fn exchange(
     if req.grant_type != "authorization_code" || req.redirect_uri != client.redirect_uri {
         return Err(Failure::BadRequest);
     }
-    let access_token = service(&state)?
+    let (access_token, expires_in) = service(&state)?
         .exchange_web(client, &req.code, &req.code_verifier)
         .await?;
     Ok(Json(wire::WebToken {
         access_token,
         token_type: "Bearer".into(),
-        expires_in: GRANT_SECONDS,
+        expires_in,
         scope: SCOPE.into(),
     }))
 }
