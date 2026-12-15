@@ -4,6 +4,8 @@
 mod accounts;
 mod feeds;
 mod internal;
+mod operator;
+pub use operator::router as operator_router;
 mod keychain;
 mod oauth;
 mod records;
@@ -404,6 +406,10 @@ mod tests {
             )
             .await
             .expect("response");
+        assert_eq!(
+            response.headers()[header::ACCESS_CONTROL_EXPOSE_HEADERS],
+            "x-orbyn-support-reference"
+        );
         assert_eq!(
             response
                 .headers()

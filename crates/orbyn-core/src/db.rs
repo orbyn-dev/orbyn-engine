@@ -70,6 +70,20 @@ impl Database {
     }
 }
 
+impl Database {
+    pub(crate) async fn migrations_current(&self) -> Result<bool, sqlx::Error> {
+        let rows: Vec<(i64, bool, Vec<u8>)> = sqlx::query_as(
+            "SELECT version,success,checksum FROM _sqlx_migrations ORDER BY version",
+        )
+        .fetch_all(self.pool())
+        .await?;
+        Ok(rows.len() == MIGRATOR.iter().count()
+            && rows.iter().zip(MIGRATOR.iter()).all(|((v, ok, hash), m)| {
+                *ok && *v == m.version && hash.as_slice() == m.checksum.as_ref()
+            }))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
