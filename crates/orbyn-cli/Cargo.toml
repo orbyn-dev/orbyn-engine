@@ -22,6 +22,8 @@ orbyn-keyservice = { workspace = true, features = ["pkcs11"] }
 orbyn-server.workspace = true
 orbyn-store.workspace = true
 orbyn-worker.workspace = true
+reqwest.workspace = true
+serde_json.workspace = true
 sqlx.workspace = true
 tokio.workspace = true
 tracing.workspace = true

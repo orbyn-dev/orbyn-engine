@@ -2,6 +2,7 @@
 //! image runs them all.
 
 mod invite;
+mod operator;
 
 use clap::{Parser, Subcommand};
 use orbyn_core::{Config, Database};
@@ -20,6 +21,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Read private diagnostics using piped operator credentials.
+    Operator(operator::Query),
     /// Serve the HTTP API.
     Serve,
     /// Run background jobs.
@@ -127,6 +130,9 @@ async fn main() -> ExitCode {
         })
         .await;
     }
+    if let Command::Operator(query) = &cli.command {
+        return query.run().await;
+    }
     init_tracing();
     let config = match Config::from_env() {
         Ok(config) => config,
@@ -145,6 +151,7 @@ async fn main() -> ExitCode {
         Command::Worker => worker(config).await,
         Command::Migrate => migrate(config).await,
         Command::Invite { .. }
+        | Command::Operator(_)
         | Command::Health { .. }
         | Command::AuthSetup
         | Command::AuthSupportKey
@@ -273,7 +280,14 @@ async fn serve(config: Config) -> Result<(), String> {
     let listener = tokio::net::TcpListener::bind(config.bind)
         .await
         .map_err(|e| e.to_string())?;
+    let operators = operator::configured(&db)?;
+    if operators.is_some() && config.internal_token.is_none() {
+        return Err("Operator diagnostics require a separate ORBYN_INTERNAL_TOKEN".into());
+    }
     let Some(internal_addr) = config.internal_bind else {
+        if operators.is_some() {
+            return Err("Operator diagnostics require ORBYN_INTERNAL_ADDR".into());
+        }
         let app = orbyn_server::router(state, &config.allowed_origins)
             .into_make_service_with_connect_info::<std::net::SocketAddr>();
         tracing::info!(address = %config.bind, "serving");
@@ -287,8 +301,12 @@ async fn serve(config: Config) -> Result<(), String> {
         .map_err(|e| e.to_string())?;
     let app = orbyn_server::router(state.clone(), &config.allowed_origins)
         .into_make_service_with_connect_info::<std::net::SocketAddr>();
-    let internal_app = orbyn_server::internal_router(state, config.internal_token.clone())
-        .into_make_service_with_connect_info::<std::net::SocketAddr>();
+    let mut internal_routes = orbyn_server::internal_router(state, config.internal_token.clone());
+    if let Some(ops) = operators {
+        internal_routes = internal_routes.merge(orbyn_server::operator_router(ops));
+    }
+    let internal_app =
+        internal_routes.into_make_service_with_connect_info::<std::net::SocketAddr>();
     tracing::info!(address = %config.bind, "serving");
     tracing::info!(address = %internal_addr, "serving internal");
     let (shutdown_tx, shutdown_rx) = watch::channel(false);

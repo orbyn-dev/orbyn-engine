@@ -128,3 +128,160 @@ async fn references_are_opt_in_redacted_and_bound_to_the_request() {
         .bind(p.account_id).fetch_one(pool).await.expect("receipt count");
     assert_eq!(remaining, 0);
 }
+
+#[tokio::test]
+#[ignore = "needs DATABASE_URL"]
+async fn operator_scope_audit_and_redaction() {
+    use orbyn_core::accounts::operator::Operators;
+    let _turn = TURN.lock().await;
+    let server = server().await;
+    let p = pair(&server).await;
+    set_pending(&server, &p.b_session["device_id"]).await;
+    let db = &server.db;
+    let secrets = AuthSecrets::from_encoded(SETUP.get().expect("setup")).expect("secrets");
+    let accounts = Accounts::new(db.pool().clone(), secrets).with_support_references("staging");
+    let public = router(AppState::new(Arc::new(Up)).with_accounts(accounts), &[]);
+    let reference = request(&public, token(&p.b_session), "code")
+        .await
+        .expect("receipt");
+    let health = URL_SAFE_NO_PAD.encode([1; 32]);
+    let support = URL_SAFE_NO_PAD.encode([2; 32]);
+    let config = "staging:probe:health.read:FAfwN5z_X73FHNLxBREZe2IyOg_t6JMBdZj6fsnNFig,staging:helper:support.read:IaagEqdvWYM4CvcFTjR3kuiGVzISSlAbGev9BebVSdE";
+    assert!(Operators::new(db.clone(), "production", config).is_none());
+    assert!(Operators::new(db.clone(), "staging", &format!("{config},{config}")).is_none());
+    let ops = Operators::new(db.clone(), "staging", config).expect("roles");
+    let internal = orbyn_server::internal_router(AppState::new(Arc::new(Up)), Some("hub".into()));
+    let private = internal.clone().merge(orbyn_server::operator_router(ops));
+    async fn read(
+        app: &Router,
+        environment: &str,
+        token: &str,
+        purpose: &str,
+        body: &str,
+        local: bool,
+    ) -> (StatusCode, String) {
+        let peer: SocketAddr = if local {
+            "127.0.0.1:5555"
+        } else {
+            "192.0.2.42:5555"
+        }
+        .parse()
+        .expect("address");
+        let req = Request::post(format!("/internal/v1/operator/{purpose}"))
+            .header("authorization", format!("Bearer {token}"))
+            .header("x-orbyn-environment", environment)
+            .extension(ConnectInfo(peer))
+            .body(Body::from(body.to_owned()))
+            .expect("request");
+        let response = app.clone().oneshot(req).await.expect("response");
+        let status = response.status();
+        if status.is_success() {
+            assert_eq!(response.headers()["cache-control"], "no-store");
+        }
+        (
+            status,
+            String::from_utf8(
+                to_bytes(response.into_body(), 4096)
+                    .await
+                    .expect("body")
+                    .to_vec(),
+            )
+            .expect("text"),
+        )
+    }
+    for app in [&public, &internal] {
+        assert_eq!(
+            read(app, "staging", &health, "health", "", true).await.0,
+            StatusCode::NOT_FOUND
+        );
+    }
+    for (env, key, action, local) in [
+        ("production", &health[..], "health", true),
+        ("staging", &health, "approval_code", true),
+        ("staging", &support, "health", true),
+        ("staging", "hub", "health", true),
+        ("staging", token(&p.b_session), "health", true),
+        ("staging", &health, "health", false),
+    ] {
+        assert_eq!(
+            read(&private, env, key, action, "", local).await,
+            (StatusCode::FORBIDDEN, String::new())
+        );
+    }
+    let stale = Uuid::new_v4();
+    sqlx::query("INSERT INTO jobs(id,kind,state,lease_until) VALUES($1,'email','running',now()-interval '1 minute')").bind(stale).execute(db.pool()).await.expect("stale job");
+    let (status, body) = read(&private, "staging", &health, "health", "", true).await;
+    sqlx::query("DELETE FROM jobs WHERE id=$1")
+        .bind(stale)
+        .execute(db.pool())
+        .await
+        .expect("cleanup");
+    let sample: Value = serde_json::from_str(&body).expect("sample");
+    assert!(
+        sample["health"]["stale_leases"]
+            .as_i64()
+            .expect("stale count")
+            >= 1
+    );
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        body.contains("\"migrations_current\":true") && body.contains("\"worker_heartbeat\":null")
+    );
+    let (status, body) = read(
+        &private,
+        "staging",
+        &support,
+        "approval_code",
+        &reference,
+        true,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.contains("\"proof\":\"active\"") && !body.contains("queued_seconds"));
+    let audit: String = sqlx::query_scalar("SELECT json_agg(a)::text FROM operator_audit a")
+        .fetch_one(db.pool())
+        .await
+        .expect("audit");
+    for secret in [&health, &support, &reference, &p.email] {
+        assert!(!body.contains(secret) && !audit.contains(secret));
+    }
+    assert!(audit.contains("attempt") && audit.contains("denied") && audit.contains("found"));
+    for purpose in ["approval_link", "approval_code"] {
+        let input = if purpose == "approval_link" {
+            &reference
+        } else {
+            "wrong"
+        };
+        assert_eq!(
+            read(&private, "staging", &support, purpose, input, true).await,
+            (StatusCode::NOT_FOUND, String::new())
+        );
+    }
+    assert!(
+        sqlx::query("UPDATE operator_audit SET actor='bad' WHERE false")
+            .execute(db.pool())
+            .await
+            .is_err()
+    );
+    // Prevent only the final result from being audited. The successful lookup must be withheld.
+    sqlx::query("ALTER TABLE operator_audit ADD CONSTRAINT test_block_result CHECK(outcome<>'found') NOT VALID").execute(db.pool()).await.expect("block result");
+    let blocked = read(
+        &private,
+        "staging",
+        &support,
+        "approval_code",
+        &reference,
+        true,
+    )
+    .await;
+    sqlx::query("ALTER TABLE operator_audit DROP CONSTRAINT test_block_result")
+        .execute(db.pool())
+        .await
+        .expect("restore");
+    assert_eq!(blocked, (StatusCode::SERVICE_UNAVAILABLE, String::new()));
+    db.pool().close().await;
+    assert_eq!(
+        read(&private, "staging", &health, "health", "", true).await,
+        (StatusCode::SERVICE_UNAVAILABLE, String::new())
+    );
+}

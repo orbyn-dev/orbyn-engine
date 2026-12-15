@@ -1796,6 +1796,8 @@ dependencies = [
  "orbyn-server",
  "orbyn-store",
  "orbyn-worker",
+ "reqwest",
+ "serde_json",
  "sqlx",
  "tokio",
  "tracing",
