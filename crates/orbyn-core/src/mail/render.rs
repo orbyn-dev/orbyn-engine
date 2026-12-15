@@ -14,6 +14,7 @@
 use chrono::{DateTime, Utc};
 
 use super::{Kind, Mail};
+mod security;
 
 /// A message ready to send: the subject, and the same message as plain text and as HTML. It holds
 /// a code or a cancel token, so `Debug` shows none of it, only sizes.
@@ -37,15 +38,16 @@ impl std::fmt::Debug for Rendered {
 const FOOTER_HTML: &str = "Sent by Orbyn because of an action on your account. You can reply to this email. Orbyn never asks for your password or codes by email.";
 const FOOTER_TEXT: &str = "--\nSent by Orbyn because of an action on your account.\nYou can reply to this email. Orbyn never asks for your\npassword or codes by email.";
 
-pub(super) fn render(mail: &Mail) -> Option<Rendered> {
+pub(super) fn render(
+    mail: &Mail,
+    environment: Option<&str>,
+    origin: Option<&str>,
+) -> Option<Rendered> {
     let value = mail.code.as_deref()?;
     match mail.kind {
-        Kind::ApprovalLink => Some(device_help(http_link(value)?, true)),
-        Kind::ApprovalCode if value.len() == 8 && value.bytes().all(|b| b.is_ascii_digit()) => {
-            Some(device_help(value, false))
+        Kind::ApprovalLink | Kind::ApprovalCode | Kind::VerifyEmail => {
+            security::security(mail, environment, origin)
         }
-        Kind::ApprovalCode => None,
-        Kind::VerifyEmail => Some(code_email(value)),
         Kind::SignUpAttempt => {
             let (at, link) = time_and_link(value)?;
             Some(exists_email(&mail.to, at, link))
@@ -109,59 +111,6 @@ fn escape(text: &str) -> String {
 }
 
 // ---- the three emails ----
-
-fn device_help(value: &str, link: bool) -> Rendered {
-    let (subject, instructions, warning) = if link {
-        (
-            "Review a new Orbyn device",
-            "Open Orbyn Account in the trusted browser profile you used to sign up. Check the device and compare all six digits on both screens before confirming.",
-            "This link does not approve a device on its own. If you didn’t request it, ignore this email.",
-        )
-    } else {
-        (
-            "Your Orbyn device approval code",
-            "Enter these eight digits on the device you signed in on to approve it for your account. The code expires in ten minutes. Never share it.",
-            "If you didn’t request this code, ignore this email and check your devices.",
-        )
-    };
-    let mut html = Html::new(subject);
-    html.heading(subject);
-    html.paragraph(instructions);
-    if link {
-        html.button(value, "Review devices");
-    } else {
-        html.code(value);
-    }
-    html.quiet(warning);
-    Rendered {
-        subject: subject.to_owned(),
-        text: format!("{subject}\n\n{instructions}\n\n{value}\n\n{warning}\n\n{FOOTER_TEXT}\n"),
-        html: html.finish(),
-    }
-}
-
-fn code_email(code: &str) -> Rendered {
-    let code = spaced(code);
-    let subject = format!("Your Orbyn code is {code}");
-    let text = format!(
-        "Your Orbyn code is {code}\n\n\
-         Use this code to finish creating your Orbyn account:\n\n    {code}\n\n\
-         It works for 30 minutes.\n\n\
-         Didn't try to create an Orbyn account? You can ignore\n\
-         this email. No account is created without the code.\n\n{FOOTER_TEXT}\n"
-    );
-    let mut html = Html::new(&subject);
-    html.heading("Your code");
-    html.paragraph("Use this code to finish creating your Orbyn account.");
-    html.code(&code);
-    html.paragraph("It works for 30 minutes.");
-    html.quiet("Didn’t try to create an Orbyn account? You can ignore this email. No account is created without the code.");
-    Rendered {
-        subject,
-        text,
-        html: html.finish(),
-    }
-}
 
 fn exists_email(to: &str, at: DateTime<Utc>, link: Option<&str>) -> Rendered {
     let subject = "Someone tried to create an Orbyn account with your email".to_owned();
@@ -344,12 +293,17 @@ const MONO: &str = "ui-monospace,SFMono-Regular,Menlo,Consolas,monospace";
 
 impl Html {
     fn new(subject: &str) -> Self {
+        Self::branded(subject, "Orbyn")
+    }
+
+    fn branded(subject: &str, brand: &str) -> Self {
         let mut html = Self {
             body: String::new(),
             title: escape(subject),
         };
-        html.body
-            .push_str("<p style=\"margin:0 0 12px;font-weight:500\">Orbyn</p>\n");
+        html.body.push_str(&format!(
+            "<p style=\"margin:0 0 12px;font-weight:500\">{brand}</p>\n"
+        ));
         html
     }
 
@@ -408,6 +362,9 @@ impl Html {
     }
 
     fn finish(self) -> String {
+        self.finish_with(FOOTER_HTML)
+    }
+    fn finish_with(self, footer: &str) -> String {
         format!(
             "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n\
              <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n\
@@ -417,7 +374,7 @@ impl Html {
              <style>@media (prefers-color-scheme:dark){{a.btn{{background:#ffffff!important;color:#111111!important}}}}</style>\n\
              </head>\n<body style=\"margin:0;padding:0\">\n\
              <div style=\"max-width:560px;margin:0 auto;padding:24px 28px;font-family:{FONT};font-size:14px;line-height:1.6\">\n\
-             {}<p style=\"margin:20px 0 0;padding-top:12px;border-top:1px solid currentColor;font-size:12px;opacity:.6\">{FOOTER_HTML}</p>\n\
+             {}<p style=\"margin:20px 0 0;padding-top:12px;border-top:1px solid currentColor;font-size:12px;opacity:.6\">{footer}</p>\n\
              </div>\n</body>\n</html>\n",
             self.title, self.body
         )
@@ -483,30 +440,12 @@ mod tests {
 
     #[test]
     fn the_code_email_is_as_designed() {
-        // The code is mailed whole and shown in two groups, in the subject and the body alike.
         let r = rendered(Kind::VerifyEmail, "K7QMR4TW");
-        assert_eq!(r.subject, "Your Orbyn code is K7QM-R4TW");
-        assert_eq!(
-            r.text,
-            format!(
-                "Your Orbyn code is K7QM-R4TW\n\n\
-                 Use this code to finish creating your Orbyn account:\n\n    K7QM-R4TW\n\n\
-                 It works for 30 minutes.\n\n\
-                 Didn't try to create an Orbyn account? You can ignore\n\
-                 this email. No account is created without the code.\n\n{FOOTER_LINES}"
-            )
-        );
-        common(&r.html);
-        assert!(r.html.contains(">Your code</h1>"));
-        assert!(
-            r.html
-                .contains("Use this code to finish creating your Orbyn account.")
-        );
-        assert!(r.html.contains(">K7QM-R4TW</p>"), "grouped in the body");
-        assert!(!r.html.contains("K7QMR4TW"), "never whole");
+        assert_eq!(r.subject, "Finish creating your Orbyn account");
+        assert!(r.text.contains("K7QM-R4TW"));
+        assert!(r.html.contains(">K7QM-R4TW</p>"));
         assert!(r.html.contains("It works for 30 minutes."));
-        assert!(r.html.contains("Didn’t try to create an Orbyn account? You can ignore this email. No account is created without the code."));
-        assert!(!r.html.contains("<a "), "no button on a code email");
+        assert!(r.text.contains("No account is created without the code."));
         assert!(remote_things(&r.html).is_empty());
         // Only a code is grouped; any other text is shown as it is.
         assert!(
@@ -797,21 +736,52 @@ mod tests {
 
     #[test]
     fn the_device_approval_code_and_link_emails_state_their_effects() {
-        let code = rendered(Kind::ApprovalCode, "12345678");
-        assert_eq!(code.subject, "Your Orbyn device approval code");
-        assert!(code.text.contains("approve it for your account"));
-        assert!(code.html.contains("approve it for your account"));
-        assert!(!code.text.contains("does not approve"));
-        assert!(!code.html.contains("does not approve"));
-        assert!(code.text.contains("12345678") && code.html.contains("12345678"));
-        common(&code.html);
-        assert!(remote_things(&code.html).is_empty());
-
-        let link_url = "https://account.orbyn.dev/#approve-device=1234";
-        let link = rendered(Kind::ApprovalLink, link_url);
-        assert_eq!(link.subject, "Review a new Orbyn device");
-        assert!(link.text.contains("does not approve a device on its own"));
-        assert!(link.html.contains("does not approve a device on its own"));
-        assert_eq!(remote_things(&link.html), vec![link_url.to_owned()]);
+        for (env, label, origin, other) in [
+            (
+                "staging",
+                "Staging",
+                "https://account-staging.orbyn.dev",
+                "https://account.orbyn.dev",
+            ),
+            (
+                "production",
+                "Production",
+                "https://account.orbyn.dev",
+                "https://account-staging.orbyn.dev",
+            ),
+        ] {
+            for (kind, value, shown, purpose) in [
+                (Kind::ApprovalCode, "12345678", "12345678", "10 minutes"),
+                (Kind::VerifyEmail, "K7QMR4TW", "K7QM-R4TW", "30 minutes"),
+            ] {
+                let msg = mail(kind, Some(value))
+                    .render_for(Some(env), Some(origin))
+                    .expect("message");
+                assert!(msg.subject.starts_with(&format!("[{label}] ")));
+                assert!(!msg.subject.contains(shown) && !msg.subject.contains(value));
+                for body in [msg.text, msg.html] {
+                    assert!(body.contains(shown) && body.contains(label) && body.contains(purpose));
+                    assert!(body.contains("Orbyn never asks you to send"));
+                }
+            }
+            let url = format!("{origin}/#approve-device=1b472b60-3fd9-4c75-a11c-d2445479850b");
+            let link = mail(Kind::ApprovalLink, Some(&url));
+            let r = link.render_for(Some(env), Some(origin)).expect("link");
+            assert!(r.text.contains("Opening this link grants no access."));
+            assert_eq!(remote_things(&r.html), vec![url]);
+            assert!(link.render_for(Some(env), Some(other)).is_none());
+            assert!(
+                link.render_for(
+                    Some(if env == "staging" {
+                        "production"
+                    } else {
+                        "staging"
+                    }),
+                    Some(origin)
+                )
+                .is_none()
+            );
+            assert!(link.render_for(Some(env), None).is_none());
+        }
     }
 }

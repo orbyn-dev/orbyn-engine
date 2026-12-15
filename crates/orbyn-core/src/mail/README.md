@@ -11,3 +11,5 @@ address so staging sign-ups can finish, while never logging links or tokens.
 | --- | --- |
 | `mod.rs` | `Mail`, the message kinds and the `Sender` boundary |
 | `render.rs` | Plain-text and HTML bodies, and the grouping of sign-up codes |
+| `render/security.rs` | Environment-labelled signup and device mail, code-free subjects and Account origin checks |
+| `dispatch.rs` | Live device requests before SMTP handoff |

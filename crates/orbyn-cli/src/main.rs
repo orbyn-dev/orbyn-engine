@@ -385,7 +385,8 @@ fn mailer(config: &Config) -> Result<orbyn_worker::Mailer, String> {
                     orbyn_worker::OPERATOR_ERROR
                 ));
             }
-            let sender = orbyn_worker::Smtp::new(url, from, config.smtp_ca_file.as_deref())?;
+            let sender = orbyn_worker::Smtp::new(url, from, config.smtp_ca_file.as_deref())?
+                .with_site(config.environment.clone(), config.account_url.clone());
             // Warnings written for the operator go to stderr as they are; the worker goes on.
             for warning in sender.ca_warnings() {
                 eprintln!("{warning}");

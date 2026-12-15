@@ -56,6 +56,7 @@ pub struct Config {
     pub mail_log_codes: bool,
     /// The address email is sent from. Required with `smtp_url`.
     pub mail_from: Option<String>,
+    pub environment: Option<String>,
     /// Where the account site is served (`ORBYN_ACCOUNT_URL`, `https://` or a localhost address):
     /// the deletion email's cancel link points to `<url>/cancel-deletion#<token>`. Until the account
     /// site exists it is the planner, which serves that page. Without it the email carries the
@@ -177,6 +178,8 @@ pub enum ConfigError {
     ProductionLogMode,
     #[error("ORBYN_ACCOUNT_URL must be an https:// address (http:// only for localhost)")]
     InvalidAccountUrl,
+    #[error("ORBYN_ACCOUNT_URL must match ORBYN_ENV for hosted Orbyn Account")]
+    AccountEnvironmentMismatch,
     #[error("ORBYN_SIGNUP can only be `invite` or `open`")]
     InvalidSignup,
     // TODO-design: plain text in the shape of the other settings' messages, not yet drawn.
@@ -420,6 +423,23 @@ impl Config {
         } else {
             None
         };
+        let environment = optional("ORBYN_ENV");
+        if let Some(base) = account_url.as_deref()
+            && let Ok(url) = url::Url::parse(base)
+        {
+            let expected = match url.host_str().map(|h| h.trim_end_matches('.')) {
+                Some("account.orbyn.dev") => Some(("production", "https://account.orbyn.dev")),
+                Some("account-staging.orbyn.dev") => {
+                    Some(("staging", "https://account-staging.orbyn.dev"))
+                }
+                _ => None,
+            };
+            if let Some((name, origin)) = expected
+                && (environment.as_deref() != Some(name) || base != origin)
+            {
+                return Err(ConfigError::AccountEnvironmentMismatch);
+            }
+        }
         Ok(Self {
             compute_web,
             database_url,
@@ -435,6 +455,7 @@ impl Config {
             mail_log_only,
             mail_log_codes,
             mail_from,
+            environment,
             account_url,
             smtp_ca_file,
             signup,
@@ -494,6 +515,29 @@ mod tests {
                 Config::from_lookup(lookup(&bad)).err(),
                 Some(ConfigError::InvalidComputeWeb)
             );
+        }
+    }
+
+    #[test]
+    fn hosted_account_requires_the_matching_site_even_without_compute() {
+        for (host, env, wrong) in [
+            ("https://account.orbyn.dev", "production", "staging"),
+            ("https://account-staging.orbyn.dev", "staging", "production"),
+        ] {
+            let settings = |name| {
+                Config::from_lookup(lookup(&[
+                    ("DATABASE_URL", "postgres://x"),
+                    ("ORBYN_ACCOUNT_URL", host),
+                    ("ORBYN_ENV", name),
+                ]))
+            };
+            assert!(settings(env).is_ok());
+            for bad in [wrong, ""] {
+                assert_eq!(
+                    settings(bad).err(),
+                    Some(ConfigError::AccountEnvironmentMismatch)
+                );
+            }
         }
     }
 
@@ -1020,12 +1064,12 @@ mod tests {
 
     #[test]
     fn plain_log_mode_is_available_for_development() {
-        // It never writes an address or a code, so it needs no staging, no invites, and any host.
+        // It never writes an address or a code, so it works on custom development hosts without staging or invites.
         let config = Config::from_lookup(lookup(&[
             ("DATABASE_URL", "postgres://x"),
             ("ORBYN_MAIL", "log"),
             ("ORBYN_SIGNUP", "open"),
-            ("ORBYN_ACCOUNT_URL", "https://account.orbyn.dev"),
+            ("ORBYN_ACCOUNT_URL", "https://account.example.com"),
         ]))
         .expect("log mode");
         assert!(config.mail_log_only && !config.mail_log_codes);

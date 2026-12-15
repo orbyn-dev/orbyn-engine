@@ -5,8 +5,8 @@
 //!   `jobs` table: the queue entry carries them sealed (under a key derived from
 //!   `ORBYN_AUTH_SETUP`), and only the kind and account in the clear.
 //! - [`deliver`] takes one queued job and a [`Sender`] and says what happened: sent, try again
-//!   later, or give up. Retrying uses the queue's backoff; a message still unsent 24 hours after it
-//!   was queued is given up on, because a verification code is long dead by then.
+//!   later, or give up. Retrying uses the queue's backoff; sign-up mail expires after at most 30 minutes,
+//!   device requests after 10 minutes and other notices after 24 hours.
 //! - The SMTP sender lives in `orbyn-worker`. [`LogOnly`] is what the worker uses with no SMTP
 //!   configured, and [`Capture`] is what tests use to read what would have been sent.
 
@@ -33,7 +33,9 @@ pub const JOB_KIND: &str = "email";
 /// A message still unsent this long after it was queued is dropped.
 pub const GIVE_UP_AFTER: Duration = Duration::from_secs(24 * 60 * 60);
 fn lifetime(kind: &str) -> u64 {
-    if kind == Kind::ApprovalCode.as_str() {
+    if kind == Kind::VerifyEmail.as_str() {
+        30 * 60
+    } else if kind == Kind::ApprovalCode.as_str() || kind == Kind::ApprovalLink.as_str() {
         10 * 60
     } else {
         GIVE_UP_AFTER.as_secs()
@@ -125,7 +127,13 @@ impl Mail {
     /// message that lacks the value its kind needs (a code email without its code, or a notice
     /// without its time), which cannot be sent.
     pub fn render(&self) -> Option<Rendered> {
-        render::render(self)
+        // Review links always require an explicitly configured destination.
+        self.render_for(None, None)
+    }
+
+    /// Render for a configured transport. A device link must match the worker's Account origin.
+    pub fn render_for(&self, environment: Option<&str>, origin: Option<&str>) -> Option<Rendered> {
+        render::render(self, environment, origin)
     }
 }
 
@@ -491,60 +499,7 @@ async fn deliver_at(
     sender: &dyn Sender,
     now: u64,
 ) -> Delivery {
-    use base64::Engine;
-    let Some(kind) = job.payload["kind"].as_str() else {
-        return Delivery::GiveUp("the email job has no kind".to_owned());
-    };
-    let account = job.payload["account"]
-        .as_str()
-        .and_then(|text| Uuid::parse_str(text).ok());
-    let give_up_at = job.payload["give_up_at"].as_u64();
-    if give_up_at.is_none_or(|at| now > at || (now == at && kind == Kind::ApprovalCode.as_str())) {
-        log_not_sent(kind, account);
-        // How long it really waited: from when it was queued (the limit before its give-up time)
-        // to now.
-        let waited = give_up_at
-            .map(|at| now.saturating_sub(at.saturating_sub(lifetime(kind))))
-            .unwrap_or(GIVE_UP_AFTER.as_secs());
-        return Delivery::GiveUp(format!(
-            "it waited in the queue for {} and expired",
-            lifetime_words(waited)
-        ));
-    }
-    let Some(parsed) = Kind::parse(kind) else {
-        return Delivery::GiveUp("the email job has an unknown kind".to_owned());
-    };
-    let Some(secrets) = secrets else {
-        log_not_sent(kind, account);
-        return Delivery::Sent;
-    };
-    let opened = job.payload["sealed"]
-        .as_str()
-        .and_then(|text| {
-            base64::engine::general_purpose::URL_SAFE_NO_PAD
-                .decode(text)
-                .ok()
-        })
-        .and_then(|sealed| secrets.open_mail(&aad(job.id, kind, account), &sealed))
-        .and_then(|body| serde_json::from_slice::<Value>(&body).ok());
-    let Some(body) = opened else {
-        return Delivery::GiveUp("the email could not be opened".to_owned());
-    };
-    let Some(to) = body["to"].as_str() else {
-        return Delivery::GiveUp("the email has no address".to_owned());
-    };
-    let mail = Mail {
-        kind: parsed,
-        account,
-        to: to.to_owned(),
-        code: body["code"].as_str().map(str::to_owned),
-    };
-    match sender.send(&mail).await {
-        Ok(()) => Delivery::Sent,
-        // Whatever a sender says, the address is taken out of it before it is logged or stored.
-        Err(error) if error.permanent => Delivery::GiveUp(scrub_for(&error.reason, &mail.to)),
-        Err(error) => Delivery::Retry(scrub_for(&error.reason, &mail.to)),
-    }
+    dispatch::deliver_checked(job, secrets, sender, now, None).await
 }
 
 /// Claims and delivers every ready email job through `sender`, for tests and tools that have no
@@ -683,7 +638,10 @@ mod tests {
     #[tokio::test]
     async fn a_delivery_is_sent_retried_or_given_up_on() {
         let secrets = secrets();
-        let m = mail(Some("123456"));
+        let m = Mail {
+            kind: Kind::SignUpAttempt,
+            ..mail(Some("123456"))
+        };
         let queued = 1_000_000;
         let id = Uuid::new_v4();
         let mut job = job(payload(&secrets, id, &m, queued).expect("payload"));

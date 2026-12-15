@@ -1,4 +1,4 @@
-//! The SMTP sender, over lettre with rustls. A message has a plain-text body only. Errors carry a
+//! The SMTP sender, over lettre with rustls. Each message has plain text and HTML. Errors carry a
 //! fixed description, never the address, the code or what the server said.
 
 use lettre::message::{Mailbox, MultiPart};
@@ -12,6 +12,8 @@ use rustls_pki_types::pem::PemObject;
 pub struct Smtp {
     transport: AsyncSmtpTransport<Tokio1Executor>,
     from: Mailbox,
+    environment: Option<String>,
+    account_url: Option<String>,
     ca_warnings: Vec<String>,
     ca_subjects: Vec<String>,
 }
@@ -51,9 +53,17 @@ impl Smtp {
         Ok(Self {
             transport,
             from,
+            environment: None,
+            account_url: None,
             ca_warnings,
             ca_subjects,
         })
+    }
+
+    pub fn with_site(mut self, environment: Option<String>, account_url: Option<String>) -> Self {
+        self.environment = environment;
+        self.account_url = account_url;
+        self
     }
 
     /// The subject of each extra CA the worker trusts, in the file's order: what the start-up log
@@ -659,49 +669,7 @@ fn require_tls(url: &str) -> Result<(), String> {
     Ok(())
 }
 
-impl Sender for Smtp {
-    fn send<'a>(&'a self, mail: &'a Mail) -> SendFuture<'a> {
-        Box::pin(async move {
-            // An address that cannot be parsed will not parse later either.
-            let to: Mailbox = mail.to.parse().map_err(|_| SendError {
-                reason: "the address is not an email address".to_owned(),
-                permanent: true,
-            })?;
-            // Subject, plain text and HTML, sent together as designed. A message without the value
-            // its kind needs cannot be sent.
-            let rendered = mail.render().ok_or_else(|| SendError {
-                reason: mail.cannot_build_reason().to_owned(),
-                permanent: true,
-            })?;
-            let message = Message::builder()
-                .from(self.from.clone())
-                .to(to)
-                .subject(rendered.subject)
-                .multipart(MultiPart::alternative_plain_html(
-                    rendered.text,
-                    rendered.html,
-                ))
-                .map_err(|error| SendError {
-                    reason: format!(
-                        "the message couldn't be built (the mail library refused it: {})",
-                        scrub_for(&error.to_string(), &mail.to)
-                    ),
-                    permanent: true,
-                })?;
-            match self.transport.send(message).await {
-                Ok(_) => Ok(()),
-                Err(error) if error.is_permanent() => Err(SendError {
-                    reason: refused_for_good(&error, &mail.to),
-                    permanent: true,
-                }),
-                Err(_) => Err(SendError {
-                    reason: "the mail server did not take the message".to_owned(),
-                    permanent: false,
-                }),
-            }
-        })
-    }
-}
+mod delivery;
 
 /// `the mail server refused it for good (<code> <server text>)`, with the server's text cleaned
 /// of any address (servers echo the recipient) and cut short.
@@ -1282,7 +1250,11 @@ mod tests {
             server.port
         );
         let smtp = Smtp::new(&url, "Orbyn <noreply@orbyn.dev>", Some(file.path()))
-            .expect("separate sender");
+            .expect("separate sender")
+            .with_site(
+                Some("staging".into()),
+                Some("https://account-staging.orbyn.dev".into()),
+            );
         tokio::time::timeout(std::time::Duration::from_secs(30), smtp.send(&mail()))
             .await
             .expect("no hang")
@@ -1304,6 +1276,16 @@ mod tests {
             commands
                 .iter()
                 .any(|s| s == "body: From: Orbyn <noreply@orbyn.dev>")
+        );
+        assert!(
+            commands
+                .iter()
+                .any(|line| line == "body: Subject: [Staging] Finish creating your Orbyn account")
+        );
+        assert!(
+            !commands
+                .iter()
+                .any(|line| line.starts_with("body: Subject:") && line.contains("482913"))
         );
         // SASL PLAIN for the synthetic relay@example.com and fake:p@ss/ fixture.
         assert_eq!(
@@ -1650,7 +1632,10 @@ mod tests {
         let url = format!("smtps://127.0.0.1:{}", server.port);
         send(&url, Some(file.path())).await.expect("sent");
         let all = received(&server);
-        assert!(all.contains("Subject: Your Orbyn code is 482913"), "{all}");
+        assert!(
+            all.contains("Subject: Finish creating your Orbyn account"),
+            "{all}"
+        );
         assert!(all.contains("Content-Type: multipart/alternative"), "{all}");
         assert!(all.contains("Content-Type: text/plain"), "{all}");
         assert!(all.contains("Content-Type: text/html"), "{all}");

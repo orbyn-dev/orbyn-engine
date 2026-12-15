@@ -66,7 +66,7 @@ fn random_salt() -> Result<[u8; 16]> {
     Ok(bytes)
 }
 
-impl Accounts {
+impl super::AuthSecrets {
     /// The code of an address's code record: 8 symbols of the 30-symbol alphabet of
     /// [`crate::email_code`]. Derived from the server secret, so it can be mailed again without
     /// being stored; `label` separates the code that is mailed from the one a taken address's decoy
@@ -78,7 +78,7 @@ impl Accounts {
             data.push(0);
             data.extend_from_slice(salt);
             data.extend_from_slice(&counter.to_be_bytes());
-            let digest = self.secrets.digest(label, &data);
+            let digest = self.digest(label, &data);
             // 32 bytes make 8 symbols all but always; when too many are skipped, the next block.
             if let Some(code) = crate::email_code::from_bytes(&digest) {
                 return code;
@@ -87,6 +87,36 @@ impl Accounts {
         }
     }
 
+    /// A queued sign-up may outlive its code or be superseded with a new salt.
+    pub(crate) async fn signup_mail_live(
+        &self,
+        pool: &sqlx::PgPool,
+        address: &str,
+        code: &str,
+    ) -> std::result::Result<bool, sqlx::Error> {
+        // Codes belong to an address. The original start can be evicted while
+        // another start for the same address still accepts the very same code.
+        let salt: Option<Vec<u8>> = sqlx::query_scalar(
+            "SELECT c.salt FROM signup_codes c
+             WHERE c.email=$1 AND c.wrong_guesses<$2 AND c.expires_at>clock_timestamp()
+             AND EXISTS (SELECT 1 FROM pending_signups p WHERE p.email=c.email
+                         AND NOT p.decoy AND p.expires_at>clock_timestamp())",
+        )
+        .bind(address)
+        .bind(MAX_WRONG_PER_CODE)
+        .fetch_optional(pool)
+        .await?;
+        Ok(salt.is_some_and(|salt| {
+            bool::from(
+                self.signup_code("signup-code", address, &salt)
+                    .as_bytes()
+                    .ct_eq(code.as_bytes()),
+            )
+        }))
+    }
+}
+
+impl Accounts {
     pub(super) fn address_digest(&self, label: &str, email: &str) -> [u8; 32] {
         self.secrets.digest(label, email.as_bytes())
     }
@@ -298,7 +328,7 @@ impl Accounts {
             if account.is_some() {
                 self.queue_notice(tx, email, account).await?;
             } else {
-                let code = self.signup_code("signup-code", email, &salt);
+                let code = self.secrets.signup_code("signup-code", email, &salt);
                 self.queue_code(tx, for_id, email, code).await?;
             }
         }

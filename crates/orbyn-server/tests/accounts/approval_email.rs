@@ -41,7 +41,9 @@ async fn message(server: &Server, p: &Pair, kind: Kind) -> String {
         .rev()
         .find(|m| m.kind == kind && m.to == normalized(&p.email))
         .expect("delivery");
-    let rendered = mail.render().expect("message");
+    let rendered = mail
+        .render_for(Some("staging"), Some(ACCOUNT_URL))
+        .expect("message");
     let value = mail.code.as_deref().expect("value");
     assert!(rendered.text.contains(value) && rendered.html.contains(value));
     assert!(!format!("{mail:?} {rendered:?}").contains(value));
@@ -302,4 +304,61 @@ async fn new_sign_in_is_trusted_can_be_sas_paired_and_respects_live_device_cap()
         (status, &body["code"]),
         (StatusCode::TOO_MANY_REQUESTS, &json!("too_many_attempts"))
     );
+}
+
+#[tokio::test]
+#[ignore = "needs DATABASE_URL"]
+async fn a_delayed_worker_sends_only_the_latest_live_review_link() {
+    let _turn = TURN.lock().await;
+    let s = server().await;
+    let p = pair(&s).await;
+    let b = &p.b_session;
+    set_pending(&s, &b["device_id"]).await;
+    assert_eq!(send(&s, b, "link").await, StatusCode::NO_CONTENT);
+    age(&s, &p, 2).await;
+    assert_eq!(send(&s, b, "link").await, StatusCode::NO_CONTENT);
+    let count = || async {
+        s.mailbox()
+            .await
+            .sent()
+            .iter()
+            .filter(|m| m.kind == Kind::ApprovalLink && m.to == normalized(&p.email))
+            .count()
+    };
+    assert_eq!(count().await, 1);
+    age(&s, &p, 2).await;
+    assert_eq!(send(&s, b, "link").await, StatusCode::NO_CONTENT);
+    age(&s, &p, 11).await;
+    assert_eq!(count().await, 1);
+}
+
+#[tokio::test]
+#[ignore = "needs DATABASE_URL"]
+async fn signup_dispatch_checks_the_live_code_and_allows_resending_same_code() {
+    let _turn = TURN.lock().await;
+    let s = server_with(generous()).await;
+    for stale in [
+        "UPDATE signup_codes SET salt=uuid_send(gen_random_uuid()) WHERE email=$1",
+        "UPDATE signup_codes SET expires_at=now() WHERE email=$1",
+        "UPDATE signup_codes SET wrong_guesses=10 WHERE email=$1",
+        "UPDATE pending_signups SET expires_at=now() WHERE email=$1",
+        "DELETE FROM signup_codes WHERE email=$1",
+    ] {
+        let address = email();
+        let _id = start_as(&s, &address, "pw").await;
+        sqlx::query(stale)
+            .bind(normalized(&address))
+            .execute(s.db.pool())
+            .await
+            .expect("invalidate");
+        assert_eq!(mail_counts(&s, &address).await, (0, 0));
+    }
+    let address = email();
+    let (id, code) = start_with_code(&s, &address).await;
+    assert_eq!(s.resend(&id).await.0, StatusCode::NO_CONTENT);
+    assert_eq!(s.code_for(&address).await, code);
+    assert_eq!(mail_counts(&s, &address).await, (2, 0));
+    assert_eq!(s.resend(&id).await.0, StatusCode::NO_CONTENT);
+    assert_eq!(s.verify(&id, &code).await.0, StatusCode::CREATED);
+    assert_eq!(mail_counts(&s, &address).await, (2, 0));
 }

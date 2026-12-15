@@ -8,6 +8,17 @@ The Engine worker connects directly to `smtp.gmail.com` on port 587 and requires
 2. Generate a dedicated [Google app password](https://support.google.com/accounts/answer/185833) for Engine. If account policy disables app passwords, ask the administrator for an approved SMTP option. The worker does not obtain OAuth tokens.
 3. The SMTP login and visible sender can differ. In this example, `relay@example.com` authenticates and `Orbyn <noreply@orbyn.dev>` is the From mailbox. Use addresses you control. For Workspace, have an administrator [assign an email alias](https://support.google.com/a/answer/33327) to the login in an approved domain. Configure [Send mail as](https://support.google.com/mail/answer/22370) in that mailbox and complete any verification. An app password alone does not authorize arbitrary senders.
 
+## Choose the Account site
+
+Set the same environment and exact Account origin on the API and worker. Use separate settings and databases for each deployment. Omit the trailing slash.
+
+| ORBYN_ENV | ORBYN_ACCOUNT_URL |
+| --- | --- |
+| staging | `https://account-staging.orbyn.dev` |
+| production | `https://account.orbyn.dev` |
+
+The API and worker reject mismatched or missing environments for the hosted Account origins. The worker checks the live sign-up record, expiry, guess limit and code before dispatch, including resends. The worker labels security mail with the configured environment. Sign-up codes last 30 minutes and device codes last 10 minutes. Codes appear in the message body only. A device link opens a review in an existing trusted browser. It cannot approve a device or transfer keys. Before handoff the worker discards stale device requests and refuses links that do not match the configured Account site. An email already handed to a relay may still arrive late. Use only the newest request. The app must recheck device enrollment after confirmation.
+
 ## Install the settings
 
 Start with [local setup](local.md) or [staging setup](staging.md#settings). Keep the same `ORBYN_AUTH_SETUP` on the API and worker. Use `.env` for base Compose, `.env.local` for the local helper, or `.env.staging` for the hosted deployment. In the matching example file, uncomment all three mail lines together and replace both credentials and the sender in the private copy.
