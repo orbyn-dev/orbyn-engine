@@ -45,7 +45,7 @@ The public halves are published as **identity statements**, `orbyn/identity-stat
 
 Each statement is signed twice:
 - **by the account key**: the new key for the first statement and for a reset, the previous key for a continuation;
-- **by a trusted device of the account**, so the account's own approval chains vouch for it.
+- **by a trusted device of the account**, so the account’s devices can trace a publication back to one of their own approved devices. They verify that signature against their pinned device approval chain during monitoring and flag unknown signers. Contacts cannot verify another account’s device approvals. Their trust comes from the account signature, verified identity chain and witnessed map.
 
 ### Logging
 
@@ -53,23 +53,28 @@ Identities are logged by **email**, the identity people share with, as key-trans
 
 - **The identity map.** The key service keeps a second verifiable map in the same witness-cosigned log, separate from the service-key map in key-service.md.
   - Its map key is `VRF(normalised email)`: ECVRF-EDWARDS25519-SHA512-TAI (RFC 9381) under a VRF key held by the key service.
-  - The VRF lets anyone who knows an email find and verify its entry and its proof, but does not let the key service's readers walk the list of emails.
+  - The VRF lets an authorised caller verify the position for the email it requested, but does not let the key service's readers walk the list of emails.
   - The VRF key is stored wrapped under the HSM key-encryption key. It is not an HSM operation, because HSMs do not offer VRFs. A leak of it exposes only which emails have entries, not keys or contents.
+- **Rotating the VRF key.** Distribute each new epoch and public key through independently authenticated client configuration before activation. Clients validate each pinned key under RFC 9381 with key validation enabled, rejecting malformed encodings and small-order points. A key supplied by the lookup server cannot replace a pin.
+  - At a fixed log position rebuild the entire identity map under the new key, including tombstones. Keep both maps available for verification. The witnesses cosign a transition binding the old and next epoch, both public key fingerprints, both map roots and that log position. Publish subsequent changes under the new epoch only.
+  - Before advancing a contact pin, verify log consistency from the saved head and the witnessed transition. Verify both VRF proofs for the same normalised email and both map proofs at that position. The identity head hash and sequence must match across roots, including tombstones, or both proofs must establish absence. Then verify any later chain from that head. A client crossing multiple epochs checks every transition in order.
+  - Persist the highest verified epoch. Reject rollback, forks and skipped transitions. Hold sealing if a pin, proof or transition is missing. Keep historical proofs available to returning devices.
 - **Accounts without a service key.** The identity map is independent of the service key and of the protection level. Advanced accounts use it the same way.
 - **Self-hosting.** Self-hosts without a key service have no log, so they cannot share.
 - **Proving the email.** The key service appends a **first statement** for an email only after proving the submitter controls it.
   - It sends its own six-digit code to that email, through its own mail path, not the record server's.
   - The device submits the code with the statement.
   - The code follows engine#30's rules: one active code per email, mail caps per address, and guess caps per code and per IP prefix.
-- **One chain per email.** A first statement for an email that already has a chain is refused. The only way to replace it is a reset for the same account (see *Recovery*).
+- **One chain per email.** Only after the correct email code is verified may the service disclose that an active chain already exists and refuse a duplicate first statement. Before proof, responses and timing for existing and unused addresses are indistinguishable. A reset retains the same account (see *Recovery*).
 - **Changing an email** is a signed **move**: a statement under the old email naming the new one, plus a first statement under the new email, proven like any first statement. Both are logged, and contacts follow the move.
-- **Deleting an account** logs a tombstone under its email, signed by the account key. A later first statement for that email needs the email proven again.
+- **Deleting an account** logs a tombstone under its email, signed by the account key. A later account must prove the email again and link the witnessed tombstone to its fresh first statement. Contacts treat it as a new person, clear verification, prompt before accepting a new pin and wait the full 24 hours. Membership and previous shares never transfer.
 - **Fresh first statements wait.** Contacts do not seal to a first statement until a cosigned head has included it for 24 hours. This is a margin on top of the email proof: if a proof was ever passed on wrongly, the email's owner has a day to see the new identity before anyone seals to it.
 - **Submitting.** A device submits a statement with `POST /v1/identity/statements`. The key service checks both signatures and the chain, the email proof for a first statement, and the recovery-finish link for a reset, before appending.
 - **Lookup is not public.** `GET /v1/identity/{email}` is answered by the key service, but only with a **lookup capability**.
   - The record server issues a capability only for an **accepted invitation**, bound to the inviter's account, the zone and the email digest, and for an account's **own email**, to its own sessions.
-  - It is signed by the record server with a key the key service pins, and it expires after 10 minutes.
-  - There is no lookup for an email the caller has not invited and had accepted, so the identity map is never an "is this email registered" oracle.
+  - The record server signs the purpose, account, zone where applicable, email digest, key-service audience, issue and expiry times and a unique nonce. The digest is unkeyed SHA-256 over the length-prefixed UTF-8 strings `orbyn/identity-lookup-email/v1` and the normalised email, each prefixed by its byte length as an unsigned 32-bit big-endian integer. This digest is specific to the capability. Invitation storage keeps its separate keyed digest.
+  - The key service verifies the signature against the pinned record-server key, checks audience, requester, purpose, scope and validity (at most ten minutes), recomputes the digest from the requested email and atomically consumes the nonce before answering. Reject mismatches and replays. Keep used nonces until expiry.
+  - Ordinary callers can look up only their own email or an accepted invitation. The record server can issue itself a capability for any email. It already knows account addresses, so this gate provides no additional privacy against that issuer.
   - Lookups are limited per session and per address, and the answers for a missing entry and a present one have the same shape and timing (a non-membership proof).
   - Both servers still learn whether an email has an entry when a lookup is made, and the metadata section says so.
 - **The answer** is the VRF output and proof, the head statement with its chain, and a cosigned lookup proof. Clients verify the VRF proof per RFC 9381, against a VRF public key pinned and versioned in client configuration like the identity keys.
@@ -82,13 +87,13 @@ Identities are logged by **email**, the identity people share with, as key-trans
 
 ### Contacts
 
-- **Pinning.** For every email it has shared with, a device pins the account id, the highest sequence and the statement hash it accepted. It refuses a lower sequence, a different hash at the same sequence, or a different account id for the email (except a reset, below).
+- **Pinning.** For every email it has shared with, a device pins the account id, the highest sequence and the statement hash it accepted. It refuses a lower sequence, a different hash at the same sequence (unless explicitly chosen through the fork procedure below), or a different account id for the email (except after a witnessed tombstone and explicit new-person acceptance, above).
 - **Continuations take time to count.** A continuation (signed by the previous key) is used for sealing only once:
   - a cosigned head has included it for **24 hours**;
-  - no other statement exists at the same sequence.
+  - the sequence is uncontested or the person has resolved that fork by safety number as described below.
 
-  This gives Sam's devices a day to see a continuation they did not make and publish a competing one.
-- **Two statements at one sequence** freeze sealing to that email on every contact's devices, and prompt: "Sam's identity changed in two ways. Compare safety numbers with Sam." Sealing resumes only for the statement the person confirms by safety number.
+  While a continuation is pending, hold new sealing to that identity, including sealing to the old key. This gives Sam's devices a day to see a continuation they did not make and publish a competing one.
+- **Two statements at one sequence** freeze sealing to that email on every contact's devices, and prompt: "Sam's identity changed in two ways. Compare safety numbers with Sam." After the chosen statement’s own 24-hour wait, the person can explicitly confirm its safety number. Pin the chosen statement hash for that sequence and resume sealing only on that branch. This resolves the observed fork for this contact. Reject the other branches even after they age, and freeze again on newly discovered competing statements. A thief with the signing key can force this freeze as a denial of service.
 - **Resets** are accepted only as described under *Recovery*.
 
 ### Verifying a person
@@ -114,6 +119,9 @@ Identities are logged by **email**, the identity people share with, as key-trans
   - the zone's protection level (`standard` or `end-to-end`).
 
   The server stores it and serves it with the zone. It is capped at 1000 statements per zone, and uploads are limited to 30 an hour per zone, counted after the signature verifies. At the cap the owner can still remove people, by compacting the chain to a checkpoint statement the owner signs; it is never a lockout.
+- **Checkpoint format.** A checkpoint uses the same canonical fields and owner account signature as a full participant statement, with a signed checkpoint marker. It contains every current participant and role, the protection level, sequence equal to the previous head’s sequence plus one and `prev` equal to that head’s hash. Compaction never restarts numbering. Retain the signed links needed to prove descent from earlier pinned heads. Reject missing links, a conflicting hash at an already accepted sequence, or any sequence below either the local pin or the floor bound by a held zone key.
+- **Owner reset.** The first statement after recovery is a checkpoint signed by the new owner account key. Its signed reset bridge binds the last accepted participant head, the witnessed recovery-finish entry hash and the new owner identity reset hash. Check the same owner account and zone, the log inclusion and consistency proofs, the reset link and the ordinary sequence and floor rules. Require the recovery prompt before advancing the pin. A reset alone never authorises a new participant history.
+- **Member continuations.** After the 24-hour wait, if the sequence is uncontested or the owner explicitly resolved the fork by safety number for this branch, the next online owner device automatically signs a successor updating that member’s identity statement hash in each affected zone. Recheck the current membership and role before signing, and retry from the latest head on a concurrent update. Bind the new statement to a zone-key rotation under the rules below. Hold writes under the changed identity until the new binding is verified in that zone. Queue offline work locally and seal it again under the current key. A reset still requires a new sharing decision.
 - **Anchoring.** Every zone-key rotation (see below) binds the hash of the participant statement it was made for. A device accepts a statement only if:
   - it is at least as new as the one bound by the newest key it holds;
   - the head the server serves is not older than that.
@@ -130,9 +138,10 @@ The zone key alone cannot tell who wrote a record, because every member, viewers
 - the hash of the ciphertext and of the wrapped record key.
 
 A device accepts a version only if all of these hold:
-- its signature verifies against the author's pinned account key;
-- the author has a role that may write in the participant statement bound by the zone key the version is sealed under;
-- it is sealed under the zone's current key, or it is history proven by a rotation, as below.
+- the verified participant statement bound to that version’s zone key grants the author permission to write;
+- the signature verifies with the account key in the exact author identity statement whose hash that participant statement names;
+- for a fresh write, the zone key is current and the bound identity matches the currently accepted author pin. Hold new writes during a pending continuation or unresolved fork. After a continuation, require the owner’s successor statement and its new zone key before accepting fresh writes. Never accept an earlier identity for new writes;
+- for history, verify the bound identity’s ancestry on the accepted branch through the signed continuation chain and any witnessed reset links. Verify inclusion under the signed rotation root for the retired zone key as described below. Keep the historical statements and proofs so a key rollover leaves prior records readable without rolling back the current pin.
 
 **Rotations seal history.** An owner's rotation away from a key signs a Merkle root over every version accepted under that key. A record version's leaf is (record id, version, hash of the ciphertext and of the wrapped record key). A tombstone's leaf is (record id, version, hash of its signed delete proof), so tombstones are covered and proven the same way. This is the per-zone signed version log that architecture.md lists as open, built here for shared zones.
 - A device that already holds the zone refuses any newly arriving version under a retired key, whatever its version number, because version numbers are server-assigned and unsigned.
