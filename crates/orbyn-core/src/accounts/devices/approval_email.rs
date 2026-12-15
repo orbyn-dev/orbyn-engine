@@ -1,4 +1,5 @@
-//! Email can help locate a trusted device. It never proves possession of a device key.
+//! Email approval for legacy pending devices. An eight-digit code approves the pending
+//! device for account endpoints; peer E2EE key sharing still requires explicit SAS pairing.
 use super::*;
 use crate::mail::{self, Kind, Mail};
 use subtle::ConstantTimeEq;
@@ -56,7 +57,7 @@ impl Accounts {
         Ok(email)
     }
 
-    /// Queue a help link or an eight-digit code to the account's existing address.
+    /// Queue a review link or an eight-digit approval code to the account's existing address.
     pub async fn send_approval_email(&self, session: &Session, method: &str) -> Result<()> {
         let mut tx = self.pool.begin().await?;
         let to = Self::pending_email(&mut tx, session).await?;
@@ -130,9 +131,11 @@ impl Accounts {
         Ok(())
     }
 
-    /// Consume one challenge and return only the details needed to find an approver.
+    /// Consume one challenge, approve the legacy pending device, and return the account email
+    /// and updated trusted-device count.
     pub async fn verify_approval_email(
         &self,
+        client: &Client,
         session: &Session,
         code: &str,
     ) -> Result<(String, i64)> {
@@ -168,6 +171,22 @@ impl Accounts {
             tx.commit().await?;
             return Err(AccountError::InvalidEmailCode);
         }
+        sqlx::query(
+            "UPDATE devices SET state = 'trusted'
+             WHERE id = $1 AND account_id = $2 AND state = 'pending'",
+        )
+        .bind(session.device_id)
+        .bind(session.account_id)
+        .execute(&mut *tx)
+        .await?;
+        self.audit(
+            &mut *tx,
+            client,
+            Some(session.account_id),
+            Some(session.device_id),
+            AuditAction::DeviceApproved,
+        )
+        .await?;
         let count = sqlx::query_scalar(
             "SELECT count(*) FROM devices WHERE account_id=$1 AND state='trusted'",
         )

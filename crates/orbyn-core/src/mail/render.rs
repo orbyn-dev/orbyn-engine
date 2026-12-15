@@ -111,19 +111,19 @@ fn escape(text: &str) -> String {
 // ---- the three emails ----
 
 fn device_help(value: &str, link: bool) -> Rendered {
-    let (subject, instructions) = if link {
+    let (subject, instructions, warning) = if link {
         (
             "Review a new Orbyn device",
             "Open Orbyn Account in the trusted browser profile you used to sign up. Check the device and compare all six digits on both screens before confirming.",
+            "This link does not approve a device on its own. If you didn’t request it, ignore this email.",
         )
     } else {
         (
-            "Your Orbyn device help code",
-            "Enter these eight digits on the device that requested help to find your account and trusted device count. The code expires in ten minutes. Never share it.",
+            "Your Orbyn device approval code",
+            "Enter these eight digits on the device you signed in on to approve it for your account. The code expires in ten minutes. Never share it.",
+            "If you didn’t request this code, ignore this email and check your devices.",
         )
     };
-    let warning =
-        "This message does not approve a device. If you didn’t request it, ignore this email.";
     let mut html = Html::new(subject);
     html.heading(subject);
     html.paragraph(instructions);
@@ -793,5 +793,25 @@ mod tests {
         );
         assert!(!r.html.contains("<a "));
         assert!(remote_things(&r.html).is_empty());
+    }
+
+    #[test]
+    fn the_device_approval_code_and_link_emails_state_their_effects() {
+        let code = rendered(Kind::ApprovalCode, "12345678");
+        assert_eq!(code.subject, "Your Orbyn device approval code");
+        assert!(code.text.contains("approve it for your account"));
+        assert!(code.html.contains("approve it for your account"));
+        assert!(!code.text.contains("does not approve"));
+        assert!(!code.html.contains("does not approve"));
+        assert!(code.text.contains("12345678") && code.html.contains("12345678"));
+        common(&code.html);
+        assert!(remote_things(&code.html).is_empty());
+
+        let link_url = "https://account.orbyn.dev/#approve-device=1234";
+        let link = rendered(Kind::ApprovalLink, link_url);
+        assert_eq!(link.subject, "Review a new Orbyn device");
+        assert!(link.text.contains("does not approve a device on its own"));
+        assert!(link.html.contains("does not approve a device on its own"));
+        assert_eq!(remote_things(&link.html), vec![link_url.to_owned()]);
     }
 }

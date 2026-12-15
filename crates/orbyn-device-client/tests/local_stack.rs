@@ -80,13 +80,13 @@ async fn sign_up_second_device_re_login_and_sign_out_everywhere() {
         .expect("verify");
     assert_eq!(session.device_state, DeviceState::Trusted);
 
-    // A second device signs in with the password and waits for approval.
+    // A second device signs in with the password and is trusted immediately.
     let second = client("Second");
     let outcome = second.sign_in(&email, &password).await.expect("sign in");
-    let SignInOutcome::NeedsApproval(info) = outcome else {
-        panic!("a new device is pending: {outcome:?}");
+    let SignInOutcome::SignedIn(info) = outcome else {
+        panic!("a new authenticated device is trusted: {outcome:?}");
     };
-    assert_eq!(info.device_state, DeviceState::Pending);
+    assert_eq!(info.device_state, DeviceState::Trusted);
     assert_ne!(info.device_id, session.device_id);
 
     // A wrong password is refused on the device.

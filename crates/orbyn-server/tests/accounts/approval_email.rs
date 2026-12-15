@@ -50,7 +50,7 @@ async fn message(server: &Server, p: &Pair, kind: Kind) -> String {
 
 #[tokio::test]
 #[ignore = "needs DATABASE_URL"]
-async fn only_pending_sessions_can_request_help_and_email_never_approves() {
+async fn only_pending_sessions_can_request_email_approval_and_valid_code_approves_device() {
     let _turn = TURN.lock().await;
     let s = server().await;
     let password = Uuid::new_v4().simple().to_string();
@@ -67,6 +67,14 @@ async fn only_pending_sessions_can_request_help_and_email_never_approves() {
         b: second,
     };
     let b = &p.b_session;
+    // Simulate a legacy pending device.
+    set_pending(&s, &b["device_id"]).await;
+    assert_eq!(
+        s.call(Method::GET, "/v1/devices", Some(token(b)), None)
+            .await
+            .0,
+        StatusCode::FORBIDDEN
+    );
     assert_eq!(
         s.call(Method::POST, SEND, None, Some(json!({"method":"link"})))
             .await
@@ -105,35 +113,55 @@ async fn only_pending_sessions_can_request_help_and_email_never_approves() {
         success,
         (
             StatusCode::OK,
-            json!({"email":normalized(&p.email),"trusted_devices":1})
+            json!({"email":normalized(&p.email),"trusted_devices":2})
         )
     );
     assert_eq!(failure.0, StatusCode::BAD_REQUEST);
     let (_, current) = s
         .call(Method::GET, "/v1/devices/current", Some(token(b)), None)
         .await;
-    assert_eq!(current["device"]["state"], "pending");
+    assert_eq!(current["device"]["state"], "trusted");
+    // The newly approved device can now call trusted endpoints.
     assert_eq!(
-        send(&s, &again, "link").await,
-        StatusCode::TOO_MANY_REQUESTS
+        s.call(Method::GET, "/v1/devices", Some(token(b)), None)
+            .await
+            .0,
+        StatusCode::OK
     );
+    let audited: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM audit_log WHERE account_id = $1 AND device_id = $2 AND action = 'device.approved'",
+    )
+    .bind(p.account_id)
+    .bind(uuid_of(&b["device_id"]))
+    .fetch_one(s.db.pool())
+    .await
+    .expect("audit");
+    assert_eq!(audited, 1);
+    // Once trusted, it can no longer request pending-device approval emails.
+    assert_eq!(send(&s, b, "code").await, StatusCode::BAD_REQUEST);
+
+    // Use a second legacy pending device to verify cooldown, code replacement, link, and hourly cap.
+    let third = DeviceKeys::generate().expect("keys");
+    let c = s.login(&p.email, password.as_bytes(), &third).await;
+    set_pending(&s, &c["device_id"]).await;
+    assert_eq!(send(&s, &c, "link").await, StatusCode::TOO_MANY_REQUESTS);
     age(&s, &p, 2).await;
-    assert_eq!(send(&s, b, "code").await, StatusCode::NO_CONTENT);
+    assert_eq!(send(&s, &c, "code").await, StatusCode::NO_CONTENT);
     let replaced = message(&s, &p, Kind::ApprovalCode).await;
     age(&s, &p, 2).await;
-    assert_eq!(send(&s, b, "link").await, StatusCode::NO_CONTENT);
+    assert_eq!(send(&s, &c, "link").await, StatusCode::NO_CONTENT);
     assert_eq!(
         message(&s, &p, Kind::ApprovalLink).await,
         format!(
             "{ACCOUNT_URL}/#approve-device={}",
-            b["device_id"].as_str().expect("device")
+            c["device_id"].as_str().expect("device")
         )
     );
-    assert_eq!(verify(&s, b, &replaced).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(verify(&s, &c, &replaced).await.0, StatusCode::BAD_REQUEST);
     age(&s, &p, 2).await;
-    assert_eq!(send(&s, b, "code").await, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(send(&s, &c, "code").await, StatusCode::TOO_MANY_REQUESTS);
     age(&s, &p, 61).await;
-    assert_eq!(send(&s, b, "code").await, StatusCode::NO_CONTENT);
+    assert_eq!(send(&s, &c, "code").await, StatusCode::NO_CONTENT);
 }
 
 #[tokio::test]
@@ -143,6 +171,7 @@ async fn pending_help_enforces_expiry_attempts_deletion_and_revocation() {
     let s = server().await;
     let p = pair(&s).await;
     let b = &p.b_session;
+    set_pending(&s, &b["device_id"]).await;
     assert_eq!(send(&s, b, "code").await, StatusCode::NO_CONTENT);
     let code = message(&s, &p, Kind::ApprovalCode).await;
     let wrong = if code == "00000000" {
@@ -186,6 +215,7 @@ async fn a_delayed_worker_skips_superseded_and_expired_codes() {
     let s = server().await;
     let p = pair(&s).await;
     let b = &p.b_session;
+    set_pending(&s, &b["device_id"]).await;
     assert_eq!(send(&s, b, "code").await, StatusCode::NO_CONTENT);
     age(&s, &p, 2).await;
     assert_eq!(send(&s, b, "code").await, StatusCode::NO_CONTENT);
@@ -202,4 +232,62 @@ async fn a_delayed_worker_skips_superseded_and_expired_codes() {
     assert_eq!(send(&s, b, "code").await, StatusCode::NO_CONTENT);
     age(&s, &p, 11).await;
     assert_eq!(count().await, 1);
+}
+
+#[tokio::test]
+#[ignore = "needs DATABASE_URL"]
+async fn new_sign_in_is_trusted_can_be_sas_paired_and_respects_live_device_cap() {
+    let _turn = TURN.lock().await;
+    let s = server().await;
+    let p = pair(&s).await;
+    assert_eq!(p.b_session["device_state"], "trusted");
+
+    // Device B can immediately call trusted endpoints, yet has no SAS approval until paired.
+    let (status, list) = s
+        .call(Method::GET, "/v1/devices", Some(token(&p.b_session)), None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{list}");
+    let b_entry = list["devices"]
+        .as_array()
+        .expect("devices")
+        .iter()
+        .find(|d| d["id"] == p.b_session["device_id"])
+        .expect("device B");
+    assert_eq!(b_entry["state"], "trusted");
+    assert!(b_entry["approved_by"].is_null());
+
+    // SAS peer pairing still works for a trusted device with approved_by IS NULL.
+    let approved = s.approve_fully(&p).await;
+    assert_eq!(approved["state"], "trusted");
+    assert_eq!(approved["approved_by"], p.a_session["device_id"]);
+
+    // Fill the account up to MAX_DEVICES (50) live devices; the next new device sign-in is capped.
+    for i in 2..50 {
+        let keys = DeviceKeys::generate().expect("keys");
+        sqlx::query(
+            "INSERT INTO devices (id, account_id, name, platform, signing_key, agreement_key, state)
+             VALUES ($1, $2, $3, 'linux', $4, $5, 'trusted')",
+        )
+        .bind(Uuid::new_v4())
+        .bind(p.account_id)
+        .bind(format!("extra-{i}"))
+        .bind(keys.public().signing.as_slice())
+        .bind(keys.public().agreement.as_slice())
+        .execute(s.db.pool())
+        .await
+        .expect("extra device");
+    }
+    let overflow = DeviceKeys::generate().expect("keys");
+    let (login, status, started) = s.login_start(&p.email, b"correct horse").await;
+    assert_eq!(status, StatusCode::OK, "{started}");
+    let finish = login
+        .finish(b"correct horse", &unb64(&started["credential_response"]))
+        .expect("finish");
+    let (status, body) = s
+        .login_finish(&started, &finish.finalization, &overflow)
+        .await;
+    assert_eq!(
+        (status, &body["code"]),
+        (StatusCode::TOO_MANY_REQUESTS, &json!("too_many_attempts"))
+    );
 }

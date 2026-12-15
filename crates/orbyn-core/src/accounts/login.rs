@@ -141,8 +141,9 @@ impl Accounts {
         })
     }
 
-    /// Finishes sign-in and signs the device in. A device the account has not
-    /// seen is added as pending. The device signs the login id with its key, so
+    /// Finishes sign-in and signs the device in. A new device that passes
+    /// sign-in is added as trusted (peer E2EE key sharing still requires
+    /// explicit SAS pairing). The device signs the login id with its key, so
     /// knowing the password is not enough to act as an existing device.
     pub async fn login_finish(
         &self,
@@ -290,7 +291,7 @@ impl Accounts {
     ) -> Result<Transaction<'static, Postgres>> {
         let mut tx = self.pool.begin().await?;
         // The account first (the deletion takes it before the devices), then the device row. `FOR NO
-        // KEY UPDATE` serializes sign-ins, which the pending-device cap below needs, while still letting
+        // KEY UPDATE` serializes sign-ins, which the live-device cap below needs, while still letting
         // other transactions' foreign-key checks (`FOR KEY SHARE`) on this account through.
         self.secrets
             .by_version(version)
@@ -304,7 +305,7 @@ impl Accounts {
         Ok(tx)
     }
 
-    /// Adds the device (pending, unless the account already knows it) and signs it in. The step
+    /// Adds the device as trusted (unless the account already knows it) and signs it in. The step
     /// shared by a sign-in without a second factor and one that has passed it.
     pub(super) async fn complete_login(
         &self,
@@ -323,28 +324,29 @@ impl Accounts {
         .bind(device.keys.signing.as_slice())
         .fetch_optional(&mut *tx)
         .await?;
-        let (device_id, state) = match existing {
+        let (device_id, state, was_trusted) = match existing {
             Some((id, agreement, state)) => {
                 if agreement != device.keys.agreement {
                     return Err(AccountError::DeviceKeyConflict);
                 }
-                (id, DeviceState::parse(&state)?)
+                let state = DeviceState::parse(&state)?;
+                (id, state, state == DeviceState::Trusted)
             }
             None => {
                 // The account is locked above, so concurrent sign-ins cannot pass the cap together.
-                let pending: i64 = sqlx::query_scalar(
-                    "SELECT count(*) FROM devices WHERE account_id = $1 AND state = 'pending'",
+                let live: i64 = sqlx::query_scalar(
+                    "SELECT count(*) FROM devices WHERE account_id = $1 AND state <> 'removed'",
                 )
                 .bind(account_id)
                 .fetch_one(&mut *tx)
                 .await?;
-                if pending >= MAX_PENDING_DEVICES {
+                if live >= MAX_DEVICES {
                     return Err(AccountError::TooManyAttempts);
                 }
                 let id = Uuid::new_v4();
                 sqlx::query(
                     "INSERT INTO devices (id, account_id, name, platform, app, signing_key, agreement_key, state)
-                     VALUES ($1, $2, $3, $4, $5, $6, $7, 'pending')",
+                     VALUES ($1, $2, $3, $4, $5, $6, $7, 'trusted')",
                 )
                 .bind(id)
                 .bind(account_id)
@@ -355,11 +357,13 @@ impl Accounts {
                 .bind(device.keys.agreement.as_slice())
                 .execute(&mut *tx)
                 .await?;
-                (id, DeviceState::Pending)
+                (id, DeviceState::Trusted, false)
             }
         };
         if let Some(record) = replacement {
-            if state != DeviceState::Trusted {
+            // Only an already-trusted existing device may rotate password_file;
+            // never a brand-new device inserted during this login.
+            if !was_trusted {
                 return Err(AccountError::LoginFailed);
             }
             sqlx::query("UPDATE accounts SET password_file=$1,setup_version=$2 WHERE id=$3")

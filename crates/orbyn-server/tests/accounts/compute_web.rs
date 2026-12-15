@@ -100,6 +100,7 @@ async fn compute_web_pkce_is_single_use_scoped_and_bound_to_a_live_trusted_sessi
     let _turn = TURN.lock().await;
     let server = server().await;
     let pair = pair(&server).await;
+    set_pending(&server, &pair.b_session["device_id"]).await;
     let parent = token(&pair.a_session);
     let pending = token(&pair.b_session);
     let secrets = AuthSecrets::from_encoded(SETUP.get().expect("setup")).expect("secrets");
@@ -333,7 +334,8 @@ async fn engineering_grants_require_signed_app_and_live_parent_and_bound_concurr
     let (_, pending) = server
         .login_labelled(&address, password.as_bytes(), &other, &label)
         .await;
-    assert_eq!(pending["device_state"], "pending");
+    assert_eq!(pending["device_state"], "trusted");
+    set_pending(&server, &pending["device_id"]).await;
     assert_eq!(
         native_grant(&app, token(&pending), "{}").await.0,
         StatusCode::UNAUTHORIZED

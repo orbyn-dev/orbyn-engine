@@ -8,9 +8,10 @@
 //!   minutes, so any replica can finish it.
 //! - A session token is 32 random bytes shown once; only its SHA-256 digest is
 //!   stored. It lasts 30 days from its last use and at most one year.
-//! - The first device is trusted at sign-up. A device that signs in later is
-//!   pending until a trusted device signs its keys and the person types the
-//!   six-digit code from the trusted device on it.
+//! - The first device is trusted at sign-up, and a new device that passes
+//!   sign-in (OPAQUE password, second factor when on, and its own device-key
+//!   signature) is also trusted. Peer E2EE key sharing still requires explicit
+//!   two-way SAS pairing with a device that holds the keys.
 //!
 //! Every operation checks its own authorization against the database; a route
 //! only parses and maps.
@@ -196,8 +197,8 @@ fn unix_now_secs() -> i64 {
 /// A sign-in state as read back: account, email digest, whether the start was trusted, sealed state.
 type LoginStateRow = (Option<Uuid>, Vec<u8>, bool, Vec<u8>, Option<Vec<u8>>, i32);
 
-/// The most devices an account may have waiting for approval at once.
-const MAX_PENDING_DEVICES: i64 = 20;
+/// The most live (non-removed) devices an account may have at once.
+const MAX_DEVICES: i64 = 50;
 
 /// The sealed sign-in state is bound to its id and to the account it was made
 /// for, so moving it to another account's row makes it fail to open.

@@ -40,7 +40,7 @@ async fn trusted_reauthentication_upgrades_once_and_cutoff_rejects_unmoved_recor
     assert_eq!(generation(&window, &address).await, 1);
     assert!(matches!(
         window.device("New").sign_in(&untouched, &password()).await,
-        Ok(SignInOutcome::NeedsApproval(_))
+        Ok(SignInOutcome::SignedIn(_))
     ));
     assert_eq!(generation(&window, &untouched).await, 1);
     b.reauthenticate(&password()).await.expect("upgrade");
