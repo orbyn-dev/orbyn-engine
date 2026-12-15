@@ -56,3 +56,32 @@ pub struct WebGrantChecked {
     pub expires_in: i32,
     pub scope: String,
 }
+
+/// Active account access, without bearer credentials or their digests.
+#[derive(Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct AccountAccess {
+    pub grants: Vec<AccountGrant>,
+    pub sessions: Vec<AccountSession>,
+}
+
+#[derive(Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct AccountGrant {
+    pub id: String,
+    pub client_id: String,
+    pub origin: String,
+    pub scope: String,
+    pub expires_at: String,
+    pub device_id: String,
+}
+
+#[derive(Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct AccountSession {
+    pub id: String,
+    pub device_id: String,
+    pub current: bool,
+    pub last_seen_at: String,
+    pub expires_at: String,
+}

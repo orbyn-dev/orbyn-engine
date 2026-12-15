@@ -451,3 +451,6 @@ async fn engineering_grants_require_signed_app_and_live_parent_and_bound_concurr
         StatusCode::UNAUTHORIZED
     );
 }
+
+#[path = "compute_web/access.rs"]
+mod access;
