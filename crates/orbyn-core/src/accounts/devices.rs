@@ -34,6 +34,7 @@ use sqlx::{Postgres, Transaction};
 use std::time::Duration;
 use uuid::Uuid;
 
+mod approval_email;
 mod approvals;
 mod removal;
 
