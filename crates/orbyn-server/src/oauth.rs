@@ -19,7 +19,7 @@ pub(crate) fn routes() -> Router<AppState> {
         .layer(axum::middleware::map_response(no_store))
 }
 
-async fn no_store(mut response: axum::response::Response) -> axum::response::Response {
+pub(crate) async fn no_store(mut response: axum::response::Response) -> axum::response::Response {
     response.headers_mut().insert(
         header::CACHE_CONTROL,
         header::HeaderValue::from_static("no-store"),

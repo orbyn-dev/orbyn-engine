@@ -162,6 +162,10 @@ Later phases add local SQLite storage for `orbyn-client` (on desktop and mobile)
 
 ### Compute Web authorization
 
+Trusted sessions can inspect their account with `GET /v1/accounts/access`. The response lists live sessions (including pending devices), the current session marker, last use and effective expiry. It lists live grants for the configured Compute origin with their client, scope, parent device, effective expiry and independent management UUID. No token, digest or redirect URI is returned. Both management endpoints send `Cache-Control: no-store`.
+
+`DELETE /v1/accounts/grants/{id}` removes one active grant owned by the caller's account, writes a `grant.revoked` audit event and returns 204. Missing, expired and foreign IDs return 404. Scheduled account deletion blocks this write. Other grants, the parent session and the device remain active. A signed-in client can request a new grant separately. Migration 0024 supplies a random UUID for every existing and new grant. Run it before upgrading the API. Older issuers can still write grants without an ID.
+
 This first-party integration is opt-in. The Account site completes normal OPAQUE sign-in, any required second factor and device approval. Only a trusted session may authorize `compute-web` with scope `compute:read`. Compute generates a fresh verifier and state before top-level navigation. Account must validate the registered callback, return only the code and state in the fragment and never forward its bearer token. Compute must check the state before exchanging the code and clear the fragment.
 
 | POST route | Caller and input | Result |

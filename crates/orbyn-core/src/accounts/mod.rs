@@ -16,6 +16,7 @@
 //! Every operation checks its own authorization against the database; a route
 //! only parses and maps.
 
+pub mod access;
 mod delete;
 mod delete_unused;
 mod device_app;
@@ -372,6 +373,7 @@ enum AuditAction {
     AccountRegistered,
     LoginSucceeded,
     LoginFailed,
+    GrantRevoked,
     SessionRevoked,
     SessionsRevokedAll,
     ApprovalCreated,
@@ -398,6 +400,7 @@ impl AuditAction {
             Self::AccountRegistered => "account.registered",
             Self::LoginSucceeded => "login.succeeded",
             Self::LoginFailed => "login.failed",
+            Self::GrantRevoked => "grant.revoked",
             Self::SessionRevoked => "session.revoked",
             Self::SessionsRevokedAll => "session.revoked_all",
             Self::ApprovalCreated => "device.approval_created",

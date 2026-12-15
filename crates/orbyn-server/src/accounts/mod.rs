@@ -11,6 +11,7 @@ use orbyn_contracts as wire;
 use orbyn_core::accounts::{self, AccountError};
 use uuid::Uuid;
 
+mod access;
 mod approval_email;
 mod current_device;
 mod support;
@@ -22,6 +23,7 @@ pub(crate) use support::{
 
 pub(crate) fn routes() -> Router<AppState> {
     Router::new()
+        .merge(access::routes())
         .route("/v1/accounts/register/start", post(register_start))
         .route("/v1/accounts/register/finish", post(register_finish))
         .route("/v1/invites/check", post(invite_check))
