@@ -50,7 +50,7 @@ class MailCompose(unittest.TestCase):
                 worker = services["worker"]["environment"]
                 self.assertEqual(worker["ORBYN_MAIL"], "")
                 self.assertEqual(worker["ORBYN_SMTP_URL"], GMAIL_URL)
-                self.assertEqual(worker["ORBYN_MAIL_FROM"], "Orbyn <reminders@example.com>")
+                self.assertEqual(worker["ORBYN_MAIL_FROM"], "Orbyn <noreply@orbyn.dev>")
                 for name, service in services.items():
                     if name != "worker":
                         self.assertNotIn("ORBYN_SMTP_URL", service.get("environment", {}))
