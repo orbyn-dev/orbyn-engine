@@ -12,6 +12,7 @@ use orbyn_core::accounts::{self, AccountError};
 use uuid::Uuid;
 
 mod approval_email;
+mod current_device;
 mod support;
 
 use support::{Answer, bytes, fixed, id, new_device, wire_device, wire_session};
@@ -50,7 +51,7 @@ pub(crate) fn routes() -> Router<AppState> {
         .route("/v1/sessions/current", delete(revoke_current))
         .route("/v1/sessions", delete(revoke_all))
         .route("/v1/devices", get(list_devices))
-        .route("/v1/devices/current", get(current_device))
+        .route("/v1/devices/current", get(current_device::current_device))
         .route(
             "/v1/devices/current/push-token",
             axum::routing::put(register_push_token).delete(remove_push_token),
@@ -249,25 +250,6 @@ async fn list_devices(
                 signature: encode(&r.signature),
             })
             .collect(),
-    }))
-}
-
-async fn current_device(
-    State(state): State<AppState>,
-    Authed(session): Authed,
-) -> Answer<Json<wire::CurrentDevice>> {
-    let accounts = service(&state)?;
-    let (device, approval) = accounts.current_device(&session).await?;
-    let (totp_enabled, totp_pending) = accounts.totp_status(session.account_id).await?;
-    Ok(Json(wire::CurrentDevice {
-        device: wire_device(device, session.device_id),
-        approval: approval.map(wire_approval),
-        totp_enabled,
-        totp_pending,
-        deletion_scheduled_at: accounts
-            .deletion_scheduled_at(session.account_id)
-            .await?
-            .map(time),
     }))
 }
 

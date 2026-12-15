@@ -417,3 +417,66 @@ async fn a_409_after_a_lost_answer_is_settled_by_asking_the_server() {
     assert_eq!(count(&client, "reveal"), 2);
     assert_eq!(count(&client, "cancel"), 0);
 }
+
+#[tokio::test]
+async fn stale_unauthorized_cannot_sign_out_a_replacement_session() {
+    struct Expired(bool);
+    impl DeviceApi for Expired {
+        async fn send(&self, request: Request) -> Result<Response, DeviceError> {
+            match request.path.as_str() {
+                "/v1/devices/current" => {
+                    tokio::task::yield_now().await;
+                    answer(401, json!({"code":"unauthorized","message":"expired"}))
+                }
+                "/v1/accounts/status" if self.0 => answer(200, json!({"deleted_at":EXPIRES})),
+                "/v1/accounts/status" => answer(404, Value::Null),
+                _ => panic!("unexpected call"),
+            }
+        }
+    }
+
+    for deleted in [false, true] {
+        let (original, _) = setup(Reveal::Works);
+        let mut identity = original
+            .store()
+            .load()
+            .expect("read key store")
+            .expect("saved identity");
+        let client = DeviceClient::new(
+            Expired(deleted),
+            MemoryStore::new(),
+            Fixed(Arc::new(AtomicI64::new(NOW))),
+            ClientConfig {
+                device_name: "Laptop".into(),
+                platform: DevicePlatform::Linux,
+                app: None,
+            },
+        );
+        client.store().save(&identity).expect("save identity");
+        let (result, ()) = tokio::join!(biased;
+            client.current_device(),
+            async {
+                identity.session.as_mut().expect("initial session").token = Zeroizing::new("replacement".into());
+                client.store().save(&identity).expect("save identity");
+            }
+        );
+        assert!(matches!(result, Err(DeviceError::Server { status: 0, .. })));
+        let saved = client
+            .store()
+            .load()
+            .expect("read key store")
+            .expect("saved identity");
+        assert!(saved.session.expect("replacement session").token.as_str() == "replacement");
+        assert_eq!(
+            client
+                .current_device()
+                .await
+                .expect_err("unchanged session reports its 401"),
+            if deleted {
+                DeviceError::AccountGone
+            } else {
+                DeviceError::SessionExpired
+            }
+        );
+    }
+}

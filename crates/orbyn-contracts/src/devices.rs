@@ -110,6 +110,42 @@ pub struct PendingApproval {
     pub endorsement: Option<String>,
 }
 
+/// What successful verification of an eight-digit email code can do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum EmailCodeAction {
+    Unavailable,
+    StatusOnly,
+    Approve,
+}
+
+/// Available protocols only. Always check enrollment and verify peer keys separately.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct DeviceCapabilities {
+    pub version: u32,
+    pub email_code: EmailCodeAction,
+    pub email_link: bool,
+    pub signed_pairing: bool,
+}
+
+// Ignore an unsupported version or shape without losing the authoritative device.
+fn capabilities<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<DeviceCapabilities>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Read {
+        Known(DeviceCapabilities),
+        Other(serde::de::IgnoredAny),
+    }
+    Ok(match Read::deserialize(d)? {
+        Read::Known(value) if value.version == 1 => Some(value),
+        _ => None,
+    })
+}
+
 /// `GET /v1/devices/current`: the device making the request, and the approval it
 /// can answer, if a trusted device started one.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -126,6 +162,13 @@ pub struct CurrentDevice {
     #[serde(default)]
     #[ts(optional)]
     pub deletion_scheduled_at: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "capabilities",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[ts(optional)]
+    pub capabilities: Option<DeviceCapabilities>,
 }
 
 /// `POST /v1/devices/approvals`, step 1, from a trusted device.
@@ -181,4 +224,37 @@ pub struct ConfirmApproval {
 #[ts(export)]
 pub struct ApprovalCode {
     pub code: String,
+}
+
+#[cfg(test)]
+mod capability_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn unknown_capabilities_never_hide_enrollment_or_authorize_an_action() {
+        let mut body = json!({
+            "device":{"id":"this","name":"browser","platform":"web","state":"pending",
+                "signing_key":"key","agreement_key":"key","created_at":"now","current":true},
+            "approval":null,"totp_enabled":false,"totp_pending":false
+        });
+        let parse = |body| serde_json::from_value::<CurrentDevice>(body).expect("current device");
+        let old = parse(body.clone());
+        assert_eq!(old.capabilities, None);
+        for value in [
+            json!({"version":2,"email_code":"approve","email_link":true,"signed_pairing":true}),
+            json!({"version":1,"email_code":"unknown","email_link":true,"signed_pairing":true}),
+            json!({"version":3,"actions":["new"]}),
+        ] {
+            body["capabilities"] = value;
+            assert_eq!(parse(body.clone()), old);
+        }
+        body["capabilities"] = json!({"version":1,"email_code":"status_only","email_link":true,"signed_pairing":false});
+        let current = parse(body);
+        assert_eq!(
+            current.capabilities.expect("v1").email_code,
+            EmailCodeAction::StatusOnly
+        );
+        assert_eq!(current.device, old.device);
+    }
 }
