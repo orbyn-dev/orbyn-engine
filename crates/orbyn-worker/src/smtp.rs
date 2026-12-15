@@ -1281,8 +1281,11 @@ mod tests {
             "smtp://relay%40example.com:fake%3Ap%40ss%2F@127.0.0.1:{}?tls=required",
             server.port
         );
-        send(&url, Some(file.path()))
+        let smtp = Smtp::new(&url, "Orbyn <noreply@orbyn.dev>", Some(file.path()))
+            .expect("separate sender");
+        tokio::time::timeout(std::time::Duration::from_secs(30), smtp.send(&mail()))
             .await
+            .expect("no hang")
             .expect("authenticated relay");
         assert!(delivered(&server));
         let commands = server.commands.lock().expect("log");
@@ -1292,6 +1295,16 @@ mod tests {
             .position(|s| s.starts_with("AUTH "))
             .expect("AUTH");
         assert!(start < auth);
+        assert!(
+            commands
+                .iter()
+                .any(|s| s == "MAIL FROM:<noreply@orbyn.dev>")
+        );
+        assert!(
+            commands
+                .iter()
+                .any(|s| s == "body: From: Orbyn <noreply@orbyn.dev>")
+        );
         // SASL PLAIN for the synthetic relay@example.com and fake:p@ss/ fixture.
         assert_eq!(
             commands[auth],

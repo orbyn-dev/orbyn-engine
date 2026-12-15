@@ -6,7 +6,7 @@ The Engine worker connects directly to `smtp.gmail.com` on port 587 and requires
 
 1. Choose a [Gmail or Google Workspace mailbox](https://support.google.com/a/answer/176600) and enable two-step verification.
 2. Generate a dedicated [Google app password](https://support.google.com/accounts/answer/185833) for Engine. If account policy disables app passwords, ask the administrator for an approved SMTP option. The worker does not obtain OAuth tokens.
-3. Use the login address as the sender or configure a [verified sending alias](https://support.google.com/mail/answer/22370) on that account. Confirm the sender shown in a test inbox.
+3. The SMTP login and visible sender can differ. In this example, `relay@example.com` authenticates and `Orbyn <noreply@orbyn.dev>` is the From mailbox. Use addresses you control. For Workspace, have an administrator [assign an email alias](https://support.google.com/a/answer/33327) to the login in an approved domain. Configure [Send mail as](https://support.google.com/mail/answer/22370) in that mailbox and complete any verification. An app password alone does not authorize arbitrary senders.
 
 ## Install the settings
 
@@ -15,7 +15,7 @@ Start with [local setup](local.md) or [staging setup](staging.md#settings). Keep
 ```dotenv
 ORBYN_MAIL=
 ORBYN_SMTP_URL=smtp://relay%40example.com:REPLACE_WITH_ENCODED_APP_PASSWORD@smtp.gmail.com:587?tls=required
-ORBYN_MAIL_FROM=Orbyn <reminders@example.com>
+ORBYN_MAIL_FROM=Orbyn <noreply@orbyn.dev>
 ```
 
 - Leave `ORBYN_MAIL=` explicitly empty. Omitting it in local or staging Compose selects `log-codes`, which conflicts with SMTP.
@@ -27,6 +27,10 @@ ORBYN_MAIL_FROM=Orbyn <reminders@example.com>
 Treat the whole URL as a secret. Never paste it into chat, a command line, tickets or logs. Avoid printing rendered Compose configuration. Only the worker receives the URL in Compose. For a native installation, supply the same settings in the worker process environment.
 
 Run `scripts/local.sh up` locally. For staging or production, install Python 3.9+ on the deployment host, run `scripts/deploy-staging.sh --check` and follow the [deployment guide](deployment.md). Recreate the worker after changing settings. Restarting the existing container retains its old environment.
+
+## Change only the sender
+
+After authorizing the alias, privately back up the existing environment file and change only `ORBYN_MAIL_FROM`. Leave the SMTP URL, authentication setup and database credentials unchanged. Validate Compose with `config --quiet` and recreate only the worker using the existing project and environment file. Send an authorized test message and inspect the received From header. If Gmail rewrites the sender or rejects delivery, check the exact mailbox’s alias assignment, verification and Workspace policy. Restore the previous approved From and recreate the worker if needed.
 
 ## Test and troubleshoot
 
