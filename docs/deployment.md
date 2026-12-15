@@ -6,7 +6,7 @@ End-to-end guide for running `orbyn-engine` locally, on staging (`api-staging.or
 
 | Environment | Compose & script | Public hostnames | Loopback port | Mail mode |
 | --- | --- | --- | --- | --- |
-| Local | `compose.yaml` + `compose.local.yaml`, `scripts/local.sh` | none (loopback only) | `http://127.0.0.1:8080` | `ORBYN_MAIL=log-codes` |
+| Local | `compose.yaml` + `compose.local.yaml`, `scripts/local.sh` | none (loopback only) | `http://127.0.0.1:8080` | `log-codes` by default, optional [SMTP](mail.md) |
 | Staging | `compose.staging.yaml` + `.env.staging`, `scripts/deploy-staging.sh` | `api-staging.orbyn.dev`, `log-staging.orbyn.dev` (`--smoke`) | `http://127.0.0.1:18080` (`18480` key service) | `log-codes` for internal testing; real SMTP before inviting testers |
 | Production | `compose.staging.yaml` + `.env.staging` (production overrides), `scripts/deploy-staging.sh` | `api.orbyn.dev`, `log.orbyn.dev` | `http://127.0.0.1:18080` (`18480` key service) | Real SMTP required (`ORBYN_MAIL=` empty) |
 
@@ -26,7 +26,7 @@ See [docs/local.md](local.md) for creating invites, reading `log-codes` from the
 
 ## Staging Deployment
 
-**Prerequisites:** Docker with Docker Compose, and bash (on Windows, run from Git Bash: `"C:\Program Files\Git\bin\bash.exe" ./scripts/deploy-staging.sh`).
+**Prerequisites:** Docker with Docker Compose, Python 3.9+ (`python3` or `python` on PATH) for mail validation, and bash (on Windows, run from Git Bash: `"C:\Program Files\Git\bin\bash.exe" ./scripts/deploy-staging.sh`).
 
 1. Copy the template on the host (never commit `.env.staging`):
 
@@ -80,14 +80,14 @@ ORBYN_ALLOWED_ORIGINS=https://account.orbyn.dev,https://planner.orbyn.dev,https:
 ORBYN_ACCOUNT_URL=https://account.orbyn.dev
 ORBYN_KS_ALLOWED_ORIGINS=https://account.orbyn.dev
 
-# Real mail is mandatory in production (the empty ORBYN_MAIL= line disables log-codes).
+# Replace the encoded login, Google app password and sender. Keep ORBYN_MAIL empty.
 ORBYN_MAIL=
-ORBYN_SMTP_URL=smtps://resend:<API key>@smtp.resend.com:465
-ORBYN_MAIL_FROM=Orbyn <hello@orbyn.dev>
+ORBYN_SMTP_URL=smtp://relay%40example.com:REPLACE_WITH_ENCODED_APP_PASSWORD@smtp.gmail.com:587?tls=required
+ORBYN_MAIL_FROM=Orbyn <reminders@example.com>
 ```
 
 - **Sign-up gate:** keep `ORBYN_SIGNUP=invite` until open sign-up gates clear.
-- **Real mail is enforced:** `server` and `worker` refuse to start with `ORBYN_MAIL=log-codes` when `ORBYN_ENV` is not `staging`, when `ORBYN_SIGNUP` is not `invite`, or when `ORBYN_ACCOUNT_URL` or `ORBYN_ALLOWED_ORIGINS` names any of the 10 `PRODUCTION_HOSTS` in `crates/orbyn-core/src/config.rs` (`api.orbyn.dev`, `account.orbyn.dev`, `engineer.orbyn.dev`, `planner.orbyn.dev`, `compute.orbyn.dev`, `notes.orbyn.dev`, `githubrecap.orbyn.dev`, `log.orbyn.dev`, `orbyn.dev`, `www.orbyn.dev`). Follow [docs/staging.md#before-any-tester-is-invited-real-mail](staging.md#before-any-tester-is-invited-real-mail) for Resend domain verification and Cloudflare DKIM/SPF/DMARC DNS records.
+- **Real mail is enforced:** `server` and `worker` refuse to start with `ORBYN_MAIL=log-codes` when `ORBYN_ENV` is not `staging`, when `ORBYN_SIGNUP` is not `invite`, or when `ORBYN_ACCOUNT_URL` or `ORBYN_ALLOWED_ORIGINS` names any of the 10 `PRODUCTION_HOSTS` in `crates/orbyn-core/src/config.rs` (`api.orbyn.dev`, `account.orbyn.dev`, `engineer.orbyn.dev`, `planner.orbyn.dev`, `compute.orbyn.dev`, `notes.orbyn.dev`, `githubrecap.orbyn.dev`, `log.orbyn.dev`, `orbyn.dev`, `www.orbyn.dev`). Production also refuses `ORBYN_MAIL=log`. The deployment script checks for an explicit empty mode, relay URL and sender before replacing production containers. See [relay setup, tests and migration](mail.md) for the encoded login and app password.
 - **Key service HSM:** `--smoke` uses SoftHSM with keys and PINs stored in Docker volumes on the host and is for smoke testing only. Production key service requires a real HSM module and off-host keys.
 
 ## Environment Variables Reference
@@ -99,8 +99,8 @@ All variables read from `.env.staging` by `compose.staging.yaml` and `scripts/de
 | `POSTGRES_PASSWORD` | Yes | — | Postgres `orbyn` role password (`openssl rand -hex 24`, URL-safe) |
 | `ORBYN_AUTH_SETUP` | Yes | — | OPAQUE server setup secret from `server auth-setup` (shared by `server` and `worker`) |
 | `ORBYN_MAIL` | Production (`ORBYN_MAIL=`) | `log-codes` | Set empty (`ORBYN_MAIL=`) to disable log-codes and enable SMTP |
-| `ORBYN_SMTP_URL` | Production / real mail | empty | TLS SMTP URL (`smtps://resend:<API key>@smtp.resend.com:465`) |
-| `ORBYN_MAIL_FROM` | With `ORBYN_SMTP_URL` | empty | Sender address (`Orbyn <hello@orbyn.dev>`) |
+| `ORBYN_SMTP_URL` | Production / real mail | empty | [Authenticated SMTP URL](mail.md) with required STARTTLS and a Google app password |
+| `ORBYN_MAIL_FROM` | With `ORBYN_SMTP_URL` | empty | Approved sender (`Orbyn <reminders@example.com>`), independent of the relay login |
 | `CLOUDFLARE_TUNNEL_TOKEN` | For public access | empty | Cloudflare Tunnel token; enables the `tunnel` profile when set |
 | `ORBYN_ENV` | Optional | `staging` | Environment name (`staging` or `production`) |
 | `ORBYN_SIGNUP` | Optional | `invite` | Sign-up mode (`invite` or `open`) |

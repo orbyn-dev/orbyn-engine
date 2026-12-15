@@ -164,6 +164,12 @@ pub enum ConfigError {
     CaFileWithoutSmtp,
     #[error("ORBYN_MAIL can only be `log` or `log-codes`")]
     InvalidMailMode,
+    #[error(
+        "error: clear ORBYN_MAIL to send through ORBYN_SMTP_URL, or remove the SMTP settings to use a log mode"
+    )]
+    ConflictingMailMode,
+    #[error("error: ORBYN_MAIL=log is disabled in production. Configure SMTP instead.")]
+    ProductionLogMode,
     #[error("ORBYN_ACCOUNT_URL must be an https:// address (http:// only for localhost)")]
     InvalidAccountUrl,
     #[error("ORBYN_SIGNUP can only be `invite` or `open`")]
@@ -340,6 +346,14 @@ impl Config {
             Some("log-codes") => (false, true),
             Some(_) => return Err(ConfigError::InvalidMailMode),
         };
+        if (mail_log_only || mail_log_codes) && (smtp_url.is_some() || mail_from.is_some()) {
+            return Err(ConfigError::ConflictingMailMode);
+        }
+        if mail_log_only
+            && optional("ORBYN_ENV").is_some_and(|env| env.eq_ignore_ascii_case("production"))
+        {
+            return Err(ConfigError::ProductionLogMode);
+        }
         let account_url = optional("ORBYN_ACCOUNT_URL");
         if let Some(url) = &account_url {
             let local = ["http://localhost", "http://127.0.0.1", "http://[::1]"]
@@ -921,7 +935,28 @@ mod tests {
     }
 
     #[test]
-    fn plain_log_mode_is_unchanged_and_asks_nothing_of_the_environment() {
+    fn a_relay_never_silently_falls_back_to_logging() {
+        for mode in ["log", "log-codes"] {
+            let error = log_codes(&[
+                ("ORBYN_MAIL", mode),
+                (
+                    "ORBYN_SMTP_URL",
+                    "smtp://user:fake%40secret@smtp-relay.gmail.com:587?tls=required",
+                ),
+                ("ORBYN_MAIL_FROM", "hello@example.com"),
+            ])
+            .expect_err("ambiguous mail mode");
+            assert_eq!(error, ConfigError::ConflictingMailMode);
+            assert!(!error.to_string().contains("fake"));
+        }
+        assert_eq!(
+            log_codes(&[("ORBYN_MAIL", "log"), ("ORBYN_ENV", "production")]).err(),
+            Some(ConfigError::ProductionLogMode)
+        );
+    }
+
+    #[test]
+    fn plain_log_mode_is_available_for_development() {
         // It never writes an address or a code, so it needs no staging, no invites, and any host.
         let config = Config::from_lookup(lookup(&[
             ("DATABASE_URL", "postgres://x"),

@@ -349,8 +349,7 @@ fn mailer(config: &Config) -> Result<orbyn_worker::Mailer, String> {
         )),
         None => None,
     };
-    // Staging only: the configuration has already refused this anywhere else. It wins over SMTP,
-    // since it was asked for by name.
+    // The configuration rejects simultaneous logging and SMTP settings.
     if config.mail_log_codes {
         warn_log_codes();
         return Ok(orbyn_worker::Mailer {
@@ -529,6 +528,48 @@ mod tests {
                 .expect_err("refused")
                 .contains("ORBYN_MAIL_FROM")
         );
+    }
+
+    #[tokio::test]
+    async fn direct_gmail_requires_starttls_and_keeps_credentials_private() {
+        let setup = orbyn_core::accounts::AuthSecrets::generate();
+        let settings = |url: &str| {
+            config(&[
+                ("ORBYN_ENV", "production"),
+                ("ORBYN_AUTH_SETUP", setup.as_str()),
+                ("ORBYN_MAIL", ""),
+                ("ORBYN_SMTP_URL", url),
+                ("ORBYN_MAIL_FROM", "Orbyn <reminders@example.com>"),
+            ])
+        };
+        let url = "smtp://relay%40example.com:fake%3Ap%40ss%2F@smtp.gmail.com:587";
+        let secure = settings(&format!("{url}?tls=required"));
+        assert!(!secure.mail_log_only && !secure.mail_log_codes);
+        assert!(mailer(&secure).is_ok());
+        assert!(!format!("{secure:?}").contains("fake"));
+        let error = mailer(&settings(url)).expect_err("STARTTLS must be required");
+        assert!(error.contains("tls=required"));
+        assert!(!error.contains("fake") && !error.contains("relay%40"));
+    }
+
+    #[tokio::test]
+    async fn workspace_relay_builds_with_ip_or_encoded_auth_without_contacting_google() {
+        let setup = orbyn_core::accounts::AuthSecrets::generate();
+        for url in [
+            "smtp://smtp-relay.gmail.com:587?tls=required",
+            "smtp://relay%40example.com:fake%3Ap%40ss%2F@smtp-relay.gmail.com:587?tls=required",
+        ] {
+            let settings = config(&[
+                ("ORBYN_ENV", "production"),
+                ("ORBYN_AUTH_SETUP", setup.as_str()),
+                ("ORBYN_MAIL", ""),
+                ("ORBYN_SMTP_URL", url),
+                ("ORBYN_MAIL_FROM", "Orbyn <hello@example.com>"),
+            ]);
+            assert!(!settings.mail_log_only && !settings.mail_log_codes);
+            assert!(mailer(&settings).is_ok());
+            assert!(!format!("{settings:?}").contains("fake"));
+        }
     }
 
     #[tokio::test]

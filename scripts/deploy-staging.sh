@@ -111,7 +111,17 @@ PROFILES=()
 [ "$PLANNER" = 0 ] || PROFILES+=(--profile planner)
 [ "$SMOKE" = 0 ] || PROFILES+=(--profile smoke)
 
+# Compose applies inline comments, quoting, and shell overrides. Pipe the actual
+# settings directly to the checker, never to a temporary file or the console.
+check_mail() {
+  local interpreter
+  interpreter=$(command -v python3 || command -v python) || die "Install Python 3.9+ to check mail settings."
+  dc config --format json worker 2>/dev/null | "$interpreter" -I scripts/check_mail_config.py \
+    || die "Mail preflight failed. Check the Compose settings and docs/mail.md."
+}
+
 if [ "$CHECK" = 1 ]; then
+  check_mail
   log "Plan for $(git rev-parse --short HEAD 2>/dev/null || echo '(no git)') (--check changes nothing)"
   if [ "$PULL" = 1 ]; then
     if [ "$PLANNER" = 1 ]; then
@@ -149,6 +159,7 @@ if [ "$PULL" = 1 ]; then
   git pull --ff-only
   [ "$PLANNER" = 0 ] || git -C "$planner_dir" pull --ff-only
 fi
+check_mail
 GIT_SHA=$(git rev-parse --short HEAD 2>/dev/null || echo dev)
 if [ "$PLANNER" = 1 ]; then
   PLANNER_GIT_SHA=$(git -C "$planner_dir" rev-parse --short HEAD 2>/dev/null || echo dev)

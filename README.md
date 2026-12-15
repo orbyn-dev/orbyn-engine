@@ -35,13 +35,34 @@ Product-line documentation lives in [orbyn-doc](https://github.com/orbyn-dev/orb
   - [key-service.md](docs/key-service.md), [key-service-3c.md](docs/key-service-3c.md) and [key-service-recovery.md](docs/key-service-recovery.md): Standard protection, the transparency log, witness and recovery contract.
   - [sharing.md](docs/sharing.md): planned list and project sharing design.
 
-## Run it
+## How Engine connects to Compute
+
+```mermaid
+flowchart LR
+    Client[Account and device apps] -->|HTTPS| API[Engine API]
+    Hub[Compute Hub] -->|Private POST /internal/v1/sessions/check| API
+    Hub --> ComputeDB[(Compute database)]
+    API -->|Accounts and sealed jobs| EngineDB[(Engine Postgres)]
+    EngineDB -->|Claim jobs| Worker[Engine worker]
+    Worker -->|STARTTLS then SMTP authentication| Relay[Gmail SMTP]
+    Relay --> Inbox[Recipient inbox]
+```
+
+Compute Hub checks sessions over the private listener. Each service owns its own database. Enable the [private listener](docs/staging.md#private-internal-listener-orbyn-compute) only when needed and keep its token separate from SMTP credentials.
+
+## Install and run locally
+
+Install Docker with Compose and start the Docker daemon. From the checkout, run setup once to build the image and generate the local sign-in secret. Keep `.env.local` private and reuse it on subsequent starts.
 
 ```bash
 scripts/local.sh setup && scripts/local.sh up
 ```
 
-See [docs/local.md](docs/local.md) for the local stack commands, invites and email codes, or start the base stack directly:
+Local development logs verification codes by default. To deliver through [Gmail SMTP](docs/mail.md), configure the worker before starting the stack. The guide covers setup, tests, and migration from another provider.
+
+See [docs/local.md](docs/local.md) for invites and email codes. Check the API with `scripts/local.sh status`.
+
+Alternatively, for the base Compose file alone, set SMTP and the shared `ORBYN_AUTH_SETUP` in the ignored `.env` before starting it. Use one stack at a time. The local helper reads `.env.local` and uses a separate database.
 
 ```bash
 docker compose up -d

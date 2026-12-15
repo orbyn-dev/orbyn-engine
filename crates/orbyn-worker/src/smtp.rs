@@ -1139,7 +1139,9 @@ mod tests {
                         let reply: &[u8] = if upper.starts_with("EHLO") && !tls && !implicit {
                             b"250-test\r\n250 STARTTLS\r\n"
                         } else if upper.starts_with("EHLO") {
-                            b"250 test\r\n"
+                            b"250-test\r\n250 AUTH PLAIN\r\n"
+                        } else if tls && upper.starts_with("AUTH PLAIN ") {
+                            b"235 authenticated\r\n"
                         } else if upper.starts_with("STARTTLS") {
                             if stream.write_all(b"220 go ahead\r\n").await.is_err() {
                                 return;
@@ -1258,6 +1260,33 @@ mod tests {
         let file = PemFile::new(&pki.ca_pem);
         send(&url, Some(file.path())).await.expect("trusted CA");
         assert!(delivered(&server));
+    }
+
+    #[tokio::test]
+    async fn relay_decodes_credentials_and_authenticates_only_after_starttls() {
+        let pki = pki("Orbyn test CA");
+        let server = tls_server(&pki, false).await;
+        let file = PemFile::new(&pki.ca_pem);
+        let url = format!(
+            "smtp://relay%40example.com:fake%3Ap%40ss%2F@127.0.0.1:{}?tls=required",
+            server.port
+        );
+        send(&url, Some(file.path()))
+            .await
+            .expect("authenticated relay");
+        assert!(delivered(&server));
+        let commands = server.commands.lock().expect("log");
+        let start = commands.iter().position(|s| s == "STARTTLS").expect("TLS");
+        let auth = commands
+            .iter()
+            .position(|s| s.starts_with("AUTH "))
+            .expect("AUTH");
+        assert!(start < auth);
+        // SASL PLAIN for the synthetic relay@example.com and fake:p@ss/ fixture.
+        assert_eq!(
+            commands[auth],
+            "AUTH PLAIN AHJlbGF5QGV4YW1wbGUuY29tAGZha2U6cEBzcy8="
+        );
     }
 
     #[tokio::test]
