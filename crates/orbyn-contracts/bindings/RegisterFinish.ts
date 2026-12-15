@@ -24,4 +24,4 @@ invite?: string,
  * A proof of work, when the server asked for one (428 `proof_required`, see
  * [`ProofRequired`]). Sent with the same request again.
  */
-proof?: SignupProof, };
+proof?: SignupProof, setup_version?: number, };

@@ -229,6 +229,15 @@ impl Login {
     }
 }
 
+/// Device signature over the new record, its target setup and the one-use login.
+pub const ROTATION_CONTEXT: &str = "orbyn/opaque-rotation/v1";
+pub fn rotation_message(login: &[u8; 16], version: i32, upload: &[u8]) -> Vec<u8> {
+    let mut msg = login.to_vec();
+    msg.extend_from_slice(&version.to_be_bytes());
+    msg.extend_from_slice(upload);
+    msg
+}
+
 fn push_len_prefixed(out: &mut Vec<u8>, bytes: &[u8]) {
     out.extend_from_slice(&(bytes.len() as u64).to_be_bytes());
     out.extend_from_slice(bytes);

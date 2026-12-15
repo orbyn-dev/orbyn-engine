@@ -8496,8 +8496,7 @@ async fn the_default_sender_reads_nothing_and_a_token_sealed_by_another_setup_is
         "nothing was touched"
     );
 
-    // There is no rotation window for the sealing key (ORBYN_AUTH_SETUP cannot be rotated: a new
-    // one makes every password unusable). A token that this setup cannot open is no token: it is
+    // A token whose key is outside the configured read window is no token: it is
     // deleted without being sent, and the device registers again at its next launch.
     let foreign = AuthSecrets::from_encoded(&AuthSecrets::generate()).expect("other setup");
     let elsewhere = Accounts::new(pool.clone(), foreign);
@@ -10381,3 +10380,6 @@ async fn a_described_device_is_approved_only_under_the_v3_message() {
 
 #[path = "accounts/compute_web.rs"]
 mod compute_web;
+
+#[path = "accounts/rotation.rs"]
+mod rotation;

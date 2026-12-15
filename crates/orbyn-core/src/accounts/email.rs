@@ -360,8 +360,8 @@ impl Accounts {
         sqlx::query(
             "INSERT INTO pending_signups
                  (id, email, decoy, password_file, device_name, device_platform, device_app,
-                  device_signing_key, device_agreement_key, expires_at, invite_id, prefix_digest)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, now() + make_interval(mins => $10), $11, $12)",
+                  device_signing_key, device_agreement_key, expires_at, invite_id, prefix_digest, setup_version)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, now() + make_interval(mins => $10), $11, $12,$13)",
         )
         .bind(id)
         .bind(email)
@@ -374,7 +374,7 @@ impl Accounts {
         .bind(device.keys.agreement.as_slice())
         .bind(SIGNUP_MINUTES)
         .bind(invite_id)
-        .bind(prefix.as_slice())
+        .bind(prefix.as_slice()).bind(self.secrets.active)
         .execute(&mut *tx)
         .await?;
         self.step("commit");

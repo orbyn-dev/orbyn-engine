@@ -83,6 +83,7 @@ impl<A: DeviceApi, S: KeyStore, C: Clock> DeviceClient<A, S, C> {
         let (context, message) = self.register_message(&email, &finish.upload, &public);
         let signature = keys.sign(context, &message);
         let mut body = wire::RegisterFinish {
+            setup_version: started.setup_version,
             email: email.clone(),
             registration_upload: encode(&finish.upload),
             device: self.new_device(&public),

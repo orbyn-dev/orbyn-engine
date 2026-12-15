@@ -9,6 +9,8 @@
 //! unusable, so it is generated once with `orbyn auth-setup` and kept in the
 //! deployment's secret store, never in the database.
 
+mod sealing;
+
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use hkdf::Hkdf;
@@ -27,7 +29,9 @@ pub enum SecretsError {
 }
 
 pub struct AuthSecrets {
-    setup: ServerSetup,
+    sealing: Option<sealing::SealRing>,
+    setups: std::collections::BTreeMap<i32, ServerSetup>,
+    pub(super) active: i32,
     state_key: SymmetricKey,
     totp_key: SymmetricKey,
     digest_key: Zeroizing<[u8; 32]>,
@@ -51,6 +55,33 @@ const TOTP_SECRET_CONTEXT: &str = "orbyn/totp-secret/v1";
 const MAIL_CONTEXT: &str = "orbyn/mail-job/v1";
 const PUSH_TOKEN_CONTEXT: &str = "orbyn/push-token/v1";
 
+// A map collected directly by serde would silently accept the last of two secrets
+// assigned to the same generation. Reject ambiguity before building either key ring.
+fn unique_versions<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<std::collections::BTreeMap<String, String>, D::Error> {
+    struct Entries;
+    impl<'de> serde::de::Visitor<'de> for Entries {
+        type Value = std::collections::BTreeMap<String, String>;
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a map of unique key generations")
+        }
+        fn visit_map<A: serde::de::MapAccess<'de>>(
+            self,
+            mut map: A,
+        ) -> Result<Self::Value, A::Error> {
+            let mut result = Self::Value::new();
+            while let Some((k, v)) = map.next_entry()? {
+                if result.insert(k, v).is_some() {
+                    return Err(serde::de::Error::custom("duplicate key generation"));
+                }
+            }
+            Ok(result)
+        }
+    }
+    d.deserialize_map(Entries)
+}
+
 impl AuthSecrets {
     /// A new value for `ORBYN_AUTH_SETUP`, base64url without padding.
     pub fn generate() -> Zeroizing<String> {
@@ -60,13 +91,57 @@ impl AuthSecrets {
     }
 
     pub fn from_encoded(encoded: &str) -> Result<Self, SecretsError> {
-        let bytes = Zeroizing::new(
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Ring {
+            active: i32,
+            #[serde(deserialize_with = "unique_versions")]
+            setups: std::collections::BTreeMap<String, String>,
+            support: String,
+            sealing: Option<sealing::Config>,
+        }
+        let ring = if encoded.trim().starts_with('{') {
+            serde_json::from_str::<Ring>(encoded.trim()).map_err(|_| SecretsError::Invalid)?
+        } else {
+            Ring {
+                active: 1,
+                setups: [("1".into(), encoded.trim().into())].into(),
+                support: Self::support_key(encoded)?.to_string(),
+                sealing: None,
+            }
+        };
+        let mut setups = std::collections::BTreeMap::new();
+        let mut seen = std::collections::BTreeSet::new();
+        for (version, value) in &ring.setups {
+            let n = version.parse::<i32>().map_err(|_| SecretsError::Invalid)?;
+            if n <= 0 || n > ring.active || &n.to_string() != version {
+                return Err(SecretsError::Invalid);
+            }
+            let bytes = Zeroizing::new(
+                URL_SAFE_NO_PAD
+                    .decode(value)
+                    .map_err(|_| SecretsError::Invalid)?,
+            );
+            let setup = ServerSetup::deserialize(&bytes).map_err(|_| SecretsError::Invalid)?;
+            if !seen.insert(Sha256::digest(&*bytes))
+                || ((n == 1) != (*Self::support_key(value)? == ring.support))
+            {
+                return Err(SecretsError::Invalid);
+            }
+            setups.insert(n, setup);
+        }
+        if !setups.contains_key(&ring.active) {
+            return Err(SecretsError::Invalid);
+        }
+        let support = Zeroizing::new(
             URL_SAFE_NO_PAD
-                .decode(encoded.trim())
+                .decode(ring.support)
                 .map_err(|_| SecretsError::Invalid)?,
         );
-        let setup = ServerSetup::deserialize(&bytes).map_err(|_| SecretsError::Invalid)?;
-        let hk = Hkdf::<Sha256>::new(None, &bytes);
+        if support.len() != 32 {
+            return Err(SecretsError::Invalid);
+        }
+        let hk = Hkdf::<Sha256>::from_prk(&support).map_err(|_| SecretsError::Invalid)?;
         let mut state_key = Zeroizing::new([0u8; 32]);
         let mut digest_key = Zeroizing::new([0u8; 32]);
         let mut totp_key = Zeroizing::new([0u8; 32]);
@@ -80,7 +155,12 @@ impl AuthSecrets {
         hk.expand(TOMBSTONE_KEY_INFO, tombstone_key.as_mut())
             .map_err(|_| SecretsError::Invalid)?;
         Ok(Self {
-            setup,
+            setups,
+            active: ring.active,
+            sealing: ring
+                .sealing
+                .map(sealing::SealRing::from_config)
+                .transpose()?,
             state_key: SymmetricKey::from_bytes(*state_key),
             totp_key: SymmetricKey::from_bytes(*totp_key),
             digest_key,
@@ -89,7 +169,23 @@ impl AuthSecrets {
     }
 
     pub(crate) fn setup(&self) -> &ServerSetup {
-        &self.setup
+        &self.setups[&self.active]
+    }
+
+    pub(super) fn by_version(&self, version: i32) -> Option<&ServerSetup> {
+        self.setups.get(&version)
+    }
+
+    /// Export only the original derived key material, without retaining the OPAQUE setup.
+    pub fn support_key(encoded: &str) -> Result<Zeroizing<String>, SecretsError> {
+        let bytes = Zeroizing::new(
+            URL_SAFE_NO_PAD
+                .decode(encoded.trim())
+                .map_err(|_| SecretsError::Invalid)?,
+        );
+        ServerSetup::deserialize(&bytes).map_err(|_| SecretsError::Invalid)?;
+        let (prk, _) = Hkdf::<Sha256>::extract(None, &bytes);
+        Ok(Zeroizing::new(URL_SAFE_NO_PAD.encode(prk)))
     }
 
     pub(crate) fn state_key(&self) -> &SymmetricKey {
@@ -99,39 +195,41 @@ impl AuthSecrets {
     /// An account's TOTP secret sealed under a key of its own, bound to the account so a stored
     /// secret moved to another account's row does not open.
     pub(crate) fn seal_totp(&self, account: Uuid, secret: &[u8]) -> Option<Vec<u8>> {
-        self.totp_key
-            .seal(TOTP_SECRET_CONTEXT, account.as_bytes(), secret)
-            .ok()
-            .map(|sealed| sealed.to_bytes())
+        self.seal_data(
+            &self.totp_key,
+            TOTP_SECRET_CONTEXT,
+            account.as_bytes(),
+            secret,
+        )
     }
 
     /// An outgoing email's address and code sealed for the job queue, so neither rests in the
     /// `jobs` table in the clear. `aad` binds what the payload says about itself (its kind and
     /// account), so a sealed body moved to another job does not open.
     pub(crate) fn seal_mail(&self, aad: &[u8], plaintext: &[u8]) -> Option<Vec<u8>> {
-        self.state_key
-            .seal(MAIL_CONTEXT, aad, plaintext)
-            .ok()
-            .map(|sealed| sealed.to_bytes())
+        self.seal_data(&self.state_key, MAIL_CONTEXT, aad, plaintext)
     }
 
     /// The secret [`AuthSecrets::seal_totp`] sealed, or `None` for another account, another setup
     /// or changed bytes.
     pub(crate) fn open_totp(&self, account: Uuid, sealed: &[u8]) -> Option<Zeroizing<Vec<u8>>> {
-        let sealed = Sealed::from_bytes(sealed).ok()?;
-        self.totp_key
-            .open(TOTP_SECRET_CONTEXT, account.as_bytes(), &sealed)
-            .ok()
-            .map(Zeroizing::new)
+        self.open_data(
+            &self.totp_key,
+            TOTP_SECRET_CONTEXT,
+            account.as_bytes(),
+            sealed,
+        )
     }
 
     /// A device's push token sealed under a context of its own, bound to the device: a sealed token
     /// copied to another device's row does not open there.
     pub(crate) fn seal_push_token(&self, device: Uuid, token: &[u8]) -> Option<Vec<u8>> {
-        self.state_key
-            .seal(PUSH_TOKEN_CONTEXT, device.as_bytes(), token)
-            .ok()
-            .map(|sealed| sealed.to_bytes())
+        self.seal_data(
+            &self.state_key,
+            PUSH_TOKEN_CONTEXT,
+            device.as_bytes(),
+            token,
+        )
     }
 
     pub(crate) fn open_push_token(
@@ -139,19 +237,16 @@ impl AuthSecrets {
         device: Uuid,
         sealed: &[u8],
     ) -> Option<Zeroizing<Vec<u8>>> {
-        let sealed = Sealed::from_bytes(sealed).ok()?;
-        self.state_key
-            .open(PUSH_TOKEN_CONTEXT, device.as_bytes(), &sealed)
-            .ok()
-            .map(Zeroizing::new)
+        self.open_data(
+            &self.state_key,
+            PUSH_TOKEN_CONTEXT,
+            device.as_bytes(),
+            sealed,
+        )
     }
 
     pub(crate) fn open_mail(&self, aad: &[u8], sealed: &[u8]) -> Option<Zeroizing<Vec<u8>>> {
-        let sealed = Sealed::from_bytes(sealed).ok()?;
-        self.state_key
-            .open(MAIL_CONTEXT, aad, &sealed)
-            .ok()
-            .map(Zeroizing::new)
+        self.open_data(&self.state_key, MAIL_CONTEXT, aad, sealed)
     }
 
     /// What the tombstone of a deleted account is keyed by: a SHA-256 over the tombstone key, a

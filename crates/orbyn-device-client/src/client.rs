@@ -395,10 +395,16 @@ impl<A: DeviceApi, S: KeyStore, C: Clock> DeviceClient<A, S, C> {
                 )),
             }
         });
+        let registration = existing
+            .as_ref()
+            .map(|_| auth::start_registration(password.as_bytes()))
+            .transpose()
+            .map_err(|_| DeviceError::Crypto)?;
         let started: wire::LoginStarted = self
             .post(
                 "/v1/sessions/login/start",
                 &wire::LoginStart {
+                    rotation_request: registration.as_ref().map(|(_, req)| encode(req)),
                     email: email.to_owned(),
                     credential_request: encode(&request),
                     trusted_device,
@@ -412,6 +418,8 @@ impl<A: DeviceApi, S: KeyStore, C: Clock> DeviceClient<A, S, C> {
         let login_id: [u8; 16] = *uuid::Uuid::parse_str(&started.login_id)
             .map_err(|_| protocol())?
             .as_bytes();
+        let rotation =
+            crate::password::rotate(registration, started.rotation, password, &login_id, &keys)?;
         let (context, message) = self.login_message(&login_id, &public);
         let signature = keys.sign(context, &message);
         let response = self
@@ -420,6 +428,7 @@ impl<A: DeviceApi, S: KeyStore, C: Clock> DeviceClient<A, S, C> {
                 "/v1/sessions/login/finish",
                 None,
                 Some(json(&wire::LoginFinish {
+                    rotation,
                     login_id: started.login_id.clone(),
                     credential_finalization: encode(&finish.finalization),
                     device: self.new_device(&public),

@@ -186,17 +186,19 @@ impl Accounts {
         recovery_code: Option<&str>,
     ) -> Result<NewSession> {
         let factor = Factor::parse(code, recovery_code)?;
-        let waiting: Option<(Uuid,)> = sqlx::query_as(
-            "SELECT account_id FROM second_factor_states WHERE id = $1 AND expires_at > now()",
+        let waiting: Option<(Uuid,i32)> = sqlx::query_as(
+            "SELECT account_id,setup_version FROM second_factor_states WHERE id = $1 AND expires_at > now()",
         )
         .bind(login_id)
         .fetch_optional(&self.pool)
         .await?;
-        let (account_id,) = waiting.ok_or(AccountError::LoginFailed)?;
+        let (account_id, version) = waiting.ok_or(AccountError::LoginFailed)?;
+        self.secrets
+            .by_version(version)
+            .ok_or(AccountError::LoginFailed)?;
         self.allow_sign_in_attempt(client, account_id).await?;
 
-        let mut tx = self.pool.begin().await?;
-        Self::lock_account_shared(&mut tx, account_id).await?;
+        let mut tx = self.lock_login(account_id, version).await?;
         // The state is read again under its lock: two requests with one login id take turns.
         let state: Option<(Vec<u8>, i32)> = sqlx::query_as(
             "SELECT sealed, attempts FROM second_factor_states
@@ -244,9 +246,8 @@ impl Accounts {
         };
         self.audit(&mut *tx, client, Some(account_id), None, action)
             .await?;
-        tx.commit().await?;
         let session = self
-            .complete_login(client, account_id, &device, &name)
+            .complete_login(client, account_id, &device, &name, tx, None)
             .await?;
         self.give_back_sign_in_attempt(client, account_id).await?;
         Ok(session)

@@ -194,7 +194,7 @@ fn unix_now_secs() -> i64 {
 }
 
 /// A sign-in state as read back: account, email digest, whether the start was trusted, sealed state.
-type LoginStateRow = (Option<Uuid>, Vec<u8>, bool, Vec<u8>, Option<Vec<u8>>);
+type LoginStateRow = (Option<Uuid>, Vec<u8>, bool, Vec<u8>, Option<Vec<u8>>, i32);
 
 /// The most devices an account may have waiting for approval at once.
 const MAX_PENDING_DEVICES: i64 = 20;
@@ -315,8 +315,16 @@ pub struct Session {
 /// The server's answer to a sign-in start.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LoginChallenge {
+    pub rotation: Option<(i32, Vec<u8>)>,
     pub login_id: Uuid,
     pub response: Vec<u8>,
+}
+
+/// A re-registration signed by the device proving this sign-in.
+pub struct RotationUpload {
+    pub version: i32,
+    pub upload: Vec<u8>,
+    pub signature: [u8; 64],
 }
 
 /// A device of the account.

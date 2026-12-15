@@ -98,6 +98,10 @@ pub struct RegisterStart {
 pub struct RegisterStarted {
     /// The OPAQUE registration response.
     pub registration_response: String,
+    // Absent for the original setup. Echo this on finish or restart if the setup changed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub setup_version: Option<i32>,
 }
 
 /// `POST /v1/accounts/register/finish`: creates the account with this device trusted.
@@ -121,6 +125,10 @@ pub struct RegisterFinish {
     #[serde(default)]
     #[ts(optional)]
     pub proof: Option<SignupProof>,
+    // Absent for the original setup. Echo this on finish or restart if the setup changed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub setup_version: Option<i32>,
 }
 
 /// The solution to a [`ProofRequired`] challenge: a `nonce` such that
@@ -169,6 +177,9 @@ pub struct LoginStart {
     #[serde(default)]
     #[ts(optional)]
     pub trusted_device: Option<TrustedDeviceProof>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub rotation_request: Option<String>,
 }
 
 /// A trusted device's signature over this sign-in start, made with
@@ -193,6 +204,9 @@ pub struct LoginStarted {
     pub login_id: String,
     /// The OPAQUE credential response.
     pub credential_response: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub rotation: Option<RotationChallenge>,
 }
 
 /// `POST /v1/sessions/login/finish`.
@@ -205,6 +219,26 @@ pub struct LoginFinish {
     pub device: NewDevice,
     /// The device's signature over the `orbyn/device-login/v1` message.
     pub device_signature: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub rotation: Option<RotationUpload>,
+}
+
+/// Offered only to a device with verified trusted-start proof.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct RotationChallenge {
+    pub version: i32,
+    pub registration_response: String,
+}
+
+/// Bound to this login id, active setup and trusted signing key.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct RotationUpload {
+    pub version: i32,
+    pub registration_upload: String,
+    pub signature: String,
 }
 
 /// A new session, from sign-up or sign-in. The token is shown once.

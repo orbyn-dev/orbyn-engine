@@ -36,3 +36,35 @@ impl std::fmt::Debug for Password {
         f.write_str("Password(..)")
     }
 }
+
+/// Re-register only after OPAQUE has authenticated this sign-in.
+pub(crate) fn rotate(
+    registration: Option<(orbyn_auth_client::Registration, Vec<u8>)>,
+    rotation: Option<orbyn_contracts::RotationChallenge>,
+    password: &Password,
+    login_id: &[u8; 16],
+    keys: &orbyn_crypto::DeviceKeys,
+) -> Result<Option<orbyn_contracts::RotationUpload>, crate::DeviceError> {
+    use crate::DeviceError;
+    use crate::client::{decode, encode};
+    use orbyn_auth_client as auth;
+    use orbyn_contracts as wire;
+    let rotation = if let (Some((pending, _)), Some(rotation)) = (registration, rotation) {
+        let record = pending
+            .finish(
+                password.as_bytes(),
+                &decode(&rotation.registration_response)?,
+            )
+            .map_err(|_| DeviceError::Crypto)?;
+        let msg = auth::rotation_message(login_id, rotation.version, &record.upload);
+        Some(wire::RotationUpload {
+            version: rotation.version,
+            registration_upload: encode(&record.upload),
+            signature: encode(&keys.sign(auth::ROTATION_CONTEXT, &msg)),
+        })
+    } else {
+        None
+    };
+
+    Ok(rotation)
+}

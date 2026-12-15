@@ -40,7 +40,7 @@ See [docs/local.md](local.md) for creating invites, reading `log-codes` from the
    openssl rand -hex 24
    ```
 
-3. Build the engine image and generate `ORBYN_AUTH_SETUP` once, then paste it into `.env.staging` (keep this secret backed up; rotating it invalidates all existing OPAQUE passwords):
+3. Build the engine image and generate `ORBYN_AUTH_SETUP` once, then paste it into `.env.staging` (keep this secret backed up; use the [rotation procedure](auth-rotation.md) for existing accounts):
 
    ```sh
    docker compose --env-file .env.staging -f compose.staging.yaml build migrate
@@ -158,7 +158,7 @@ Dump Postgres in custom format (`-Fc`):
 dc exec -T postgres pg_dump -U orbyn -Fc orbyn > "orbyn-$(date -u +%Y%m%dT%H%M%SZ).dump"
 ```
 
-Store `ORBYN_AUTH_SETUP` separately in a secret manager. Rotating `ORBYN_AUTH_SETUP` invalidates all OPAQUE passwords. Never run `docker compose down -v` on staging or production (it deletes the Postgres volume).
+Store `ORBYN_AUTH_SETUP` separately in a secret manager. Use the [rotation procedure](auth-rotation.md) before changing any setup on an existing deployment. Never run `docker compose down -v` on staging or production (it deletes the Postgres volume).
 
 ### Restore
 

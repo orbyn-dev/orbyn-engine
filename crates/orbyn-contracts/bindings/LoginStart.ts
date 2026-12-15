@@ -13,4 +13,4 @@ credential_request: string,
  * Sent by a device that is already trusted on this account, so its sign-in
  * is not held back by the per-email limit that slows password guessing.
  */
-trusted_device?: TrustedDeviceProof, };
+trusted_device?: TrustedDeviceProof, rotation_request?: string, };
