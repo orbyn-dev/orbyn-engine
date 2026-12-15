@@ -5,6 +5,7 @@ mod accounts;
 mod feeds;
 mod internal;
 mod keychain;
+mod oauth;
 mod records;
 
 pub use internal::router as internal_router;
@@ -42,6 +43,7 @@ pub const BODY_LIMIT: usize = 64 * 1024;
 pub struct AppState {
     readiness: Arc<dyn Readiness>,
     accounts: Option<Accounts>,
+    compute_web: Option<orbyn_core::accounts::oauth::WebClient>,
     store: Option<Store>,
     feeds: Option<orbyn_core::feeds::Feeds>,
     client_ip_header: Option<HeaderName>,
@@ -132,12 +134,18 @@ impl AppState {
         Self {
             readiness,
             accounts: None,
+            compute_web: None,
             store: None,
             feeds: None,
             client_ip_header: None,
             sync_keepalive: DEFAULT_SYNC_KEEPALIVE,
             key_service: None,
         }
+    }
+
+    pub fn with_compute_web(mut self, client: orbyn_core::accounts::oauth::WebClient) -> Self {
+        self.compute_web = Some(client);
+        self
     }
 
     pub fn with_accounts(mut self, accounts: Accounts) -> Self {
@@ -195,6 +203,7 @@ pub fn router(state: AppState, allowed_origins: &[String]) -> Router {
         .route("/health", get(health))
         .route("/ready", get(ready))
         .merge(accounts::routes())
+        .merge(oauth::routes())
         .merge(records::routes())
         .merge(keychain::routes())
         .merge(feeds::routes())

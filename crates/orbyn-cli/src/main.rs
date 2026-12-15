@@ -199,6 +199,9 @@ async fn serve(config: Config) -> Result<(), String> {
     let db = Database::connect_lazy_with_pool(&config.database_url, config.database_pool_size)
         .map_err(|e| e.to_string())?;
     let mut state = orbyn_server::AppState::new(Arc::new(db.clone()));
+    if let Some(client) = config.compute_web {
+        state = state.with_compute_web(client);
+    }
     match &config.auth_setup {
         Some(setup) => {
             let secrets = orbyn_core::accounts::AuthSecrets::from_encoded(setup)

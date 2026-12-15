@@ -31,6 +31,7 @@ pub fn router(state: AppState, internal_token: Option<String>) -> Router {
     };
     Router::new()
         .route("/internal/v1/sessions/check", post(check_session))
+        .route("/internal/v1/sessions/check-compute-web", post(check_web))
         .fallback(super::not_found)
         .layer(DefaultBodyLimit::max(INTERNAL_BODY_LIMIT))
         .layer(TraceLayer::new_for_http())
@@ -38,6 +39,22 @@ pub fn router(state: AppState, internal_token: Option<String>) -> Router {
 }
 
 async fn check_session(State(state): State<InternalState>, request: Request) -> Response {
+    check(state, request, false).await
+}
+
+async fn check_web(State(state): State<InternalState>, request: Request) -> Response {
+    if state
+        .token
+        .as_deref()
+        .is_none_or(|value| value.trim().is_empty())
+        || state.app.compute_web.is_none()
+    {
+        return Failure::Account(orbyn_core::accounts::AccountError::Unauthorized).into_response();
+    }
+    check(state, request, true).await
+}
+
+async fn check(state: InternalState, request: Request, web: bool) -> Response {
     if let Some(expected) = &state.token {
         let provided = request
             .headers()
@@ -76,6 +93,20 @@ async fn check_session(State(state): State<InternalState>, request: Request) -> 
         Ok(accounts) => accounts,
         Err(failure) => return failure.into_response(),
     };
+    if web {
+        let Some(client) = state.app.compute_web else {
+            return Failure::BadRequest.into_response();
+        };
+        return match accounts.check_web(client, &req.token).await {
+            Ok((account, expires_in)) => Json(wire::WebGrantChecked {
+                account_id: account.to_string(),
+                scope: orbyn_core::accounts::oauth::SCOPE.into(),
+                expires_in,
+            })
+            .into_response(),
+            Err(err) => Failure::from(err).into_response(),
+        };
+    }
     let checked = match accounts.check_session_with_device(&req.token).await {
         Ok(checked) => checked,
         Err(err) => return Failure::from(err).into_response(),

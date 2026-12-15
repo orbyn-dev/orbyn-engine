@@ -155,6 +155,19 @@ Later phases add local SQLite storage for `orbyn-client` (on desktop and mobile)
 - The audit log records sign-ups, sign-ins (and failures), sign-outs, approvals, wrong codes and removals with the account, device, time and a keyed digest of the address. It holds no emails, tokens, keys or plain addresses.
 - Behind a proxy, `ORBYN_CLIENT_IP_HEADER` names the header with the client address (its last entry is used). Set it only when every request comes through that proxy, or a caller can choose its own address.
 
+### Compute Web authorization
+
+This first-party integration is opt-in. The Account site completes normal OPAQUE sign-in, any required second factor and device approval. Only a trusted session may authorize `compute-web` with scope `compute:read`. Compute generates a fresh verifier and state before top-level navigation. Account must validate the registered callback, return only the code and state in the fragment and never forward its bearer token. Compute must check the state before exchanging the code and clear the fragment.
+
+| POST route | Caller and input | Result |
+| --- | --- | --- |
+| `/v1/oauth/authorize` | Account origin, bearer session and JSON `response_type=code`, `client_id`, `redirect_uri`, `scope`, `code_challenge_method=S256`, `code_challenge` | One 32-byte random code, base64url without padding, valid for 60 seconds |
+| `/v1/oauth/token` | Compute origin, URL-encoded form `grant_type=authorization_code`, `client_id`, `redirect_uri`, `code`, `code_verifier` | Bearer grant with prefix `ocw_` and 32 random bytes encoded as base64url, valid for at most 900 seconds |
+| `/v1/oauth/revoke` | Compute origin, URL-encoded form `client_id`, `token` | Idempotently delete the grant |
+| `/internal/v1/sessions/check-compute-web` | Hub on the private listener with `x-orbyn-internal-token` and JSON `token` | Only `account_id`, `scope` and remaining `expires_in` seconds |
+
+Migration `0021_compute_web_oauth.sql` stores SHA-256 digests of the random credentials. Redemption consumes a matching code and issues the grant in one statement, bound to the registered client, redirect, scope and S256 proof. Checks require a live parent session and trusted device without extending the session. Sign-out or device removal invalidates access. Authorization clears expired rows. No grant can authenticate as a device, decrypt data, act as an Engine session or pass the original private session check. The Hub must enforce read-only access on every request. See [deployment](deployment.md#compute-web-sign-in) for registration.
+
 ### Threat model
 
 - **Server compromise.** An attacker running the server sees no passwords. It can add a device of its own to the account, but devices verify approval chains before they send it keys (see Keychain). It can refuse service, issue sessions for pending devices it invents, and run an offline guessing attack on records with the setup secret, slowed by Argon2id on each guess.

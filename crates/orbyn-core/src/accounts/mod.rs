@@ -24,6 +24,7 @@ pub mod email_code;
 pub mod invites;
 pub mod limits;
 mod login;
+pub mod oauth;
 mod push_tokens;
 mod register;
 mod second_factor;
