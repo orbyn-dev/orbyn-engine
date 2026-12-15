@@ -120,7 +120,7 @@ impl Hub {
             .or_insert_with(|| broadcast::channel(BUFFER).0)
             .subscribe();
         Some(Feed {
-            events,
+            events: Some(events),
             queues: self.inner.queues.clone(),
             account: session.account_id,
             device: session.device_id,
@@ -136,7 +136,6 @@ fn deliver(queues_: &Queues, account: Uuid, event: Event) {
 }
 
 async fn listen(pool: PgPool, queues_: Arc<Queues>, listening: watch::Sender<bool>) {
-    let mut first = true;
     let mut delay = Duration::from_secs(1);
     loop {
         let connected = async {
@@ -156,13 +155,10 @@ async fn listen(pool: PgPool, queues_: Arc<Queues>, listening: watch::Sender<boo
             }
         };
         delay = Duration::from_secs(1);
-        if !first {
-            // Anything sent while this replica was not listening is lost.
-            for queue in queues(&queues_).values() {
-                let _ = queue.send(Event::Resync);
-            }
+        // A feed may already have compared tokens before the very first LISTEN.
+        for queue in queues(&queues_).values() {
+            let _ = queue.send(Event::Resync);
         }
-        first = false;
         listening.send_replace(true);
         loop {
             match listener.try_recv().await {
@@ -199,7 +195,7 @@ async fn listen(pool: PgPool, queues_: Arc<Queues>, listening: watch::Sender<boo
 /// One device's notices: its account's changes made by other devices.
 #[derive(Debug)]
 pub struct Feed {
-    events: broadcast::Receiver<Event>,
+    events: Option<broadcast::Receiver<Event>>,
     queues: Arc<Queues>,
     account: Uuid,
     device: Uuid,
@@ -207,12 +203,12 @@ pub struct Feed {
 
 impl Drop for Feed {
     fn drop(&mut self) {
-        // This feed's receiver is still counted, so one means it is the last.
-        // Subscribing takes the same lock, so nobody joins in between.
+        // Serialize receiver destruction with both subscription and other drops.
         let mut map = queues(&self.queues);
+        drop(self.events.take());
         if map
             .get(&self.account)
-            .is_some_and(|queue| queue.receiver_count() <= 1)
+            .is_some_and(|queue| queue.receiver_count() == 0)
         {
             map.remove(&self.account);
         }
@@ -223,7 +219,7 @@ impl Feed {
     /// The next notice, or `None` when the hub stopped.
     pub async fn next(&mut self) -> Option<Notice> {
         loop {
-            match self.events.recv().await {
+            match self.events.as_mut()?.recv().await {
                 Ok(Event::Changed {
                     device,
                     zone,
@@ -280,5 +276,24 @@ mod tests {
             0,
             "queues of closed accounts are dropped"
         );
+    }
+
+    #[tokio::test]
+    async fn concurrent_final_drops_release_the_queue() {
+        let pool = PgPool::connect_lazy("postgres://orbyn@127.0.0.1:1/none").expect("pool");
+        let hub = Hub::start(pool);
+        let gate = std::sync::Barrier::new(2);
+        std::thread::scope(|scope| {
+            for _ in 0..2 {
+                scope.spawn(|| {
+                    for id in 1..=256 {
+                        let feed = hub.feed(&session(Uuid::from_u128(id)), 2).expect("feed");
+                        gate.wait();
+                        drop(feed);
+                    }
+                });
+            }
+        });
+        assert!(queues(&hub.inner.queues).is_empty());
     }
 }

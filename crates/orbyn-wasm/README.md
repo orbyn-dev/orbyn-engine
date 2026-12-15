@@ -2,7 +2,7 @@
 
 JavaScript bindings, made with wasm-bindgen (MIT OR Apache-2.0), for the device crates: sign-in (`orbyn-auth-client`), device keys (`orbyn-crypto`) and the sync engine (`orbyn-client`). Data goes in and out as JSON in the `orbyn-contracts` wire shapes (their TypeScript is in `crates/orbyn-contracts/bindings`), and bytes as `Uint8Array`. A failure throws an `Error` whose message starts with a stable code, such as `missing_zone_key: ...`.
 
-The crate also builds natively, so its tests run with `cargo test`. The JavaScript package itself is not built or tested in CI yet (that needs the `wasm-bindgen` CLI and a JavaScript runtime); CI only checks that the crate compiles for `wasm32-unknown-unknown`.
+The crate also builds natively, so its tests run with `cargo test`. Linux CI also generates the web package with the locked `wasm-bindgen` version and loads the emitted JavaScript and WebAssembly together in Node. Its smoke test stages a synthetic record, restores the sealed snapshot and checks the record. The log includes the tested Engine revision for downstream compatibility runs.
 
 ## Secrets stay inside WebAssembly
 
@@ -33,12 +33,13 @@ Why this and not AES-GCM through `crypto.subtle.encrypt` inside WebAssembly: it 
 
 ## Building for the web
 
-Nothing in CI builds the JavaScript package yet; CI only runs `cargo check --target wasm32-unknown-unknown`. To build it by hand, install the `wasm-bindgen` CLI at the same version as the `wasm-bindgen` crate in `Cargo.lock` (the two must match), then:
+To build it by hand, install the `wasm-bindgen` CLI at the same version as the `wasm-bindgen` crate in `Cargo.lock` (the two must match), then:
 
 ```bash
 cargo build -p orbyn-wasm --release --target wasm32-unknown-unknown
 wasm-bindgen --target web --out-dir pkg \
   target/wasm32-unknown-unknown/release/orbyn_wasm.wasm
+node crates/orbyn-wasm/package-smoke.mjs pkg  # Node 22.12 or newer
 ```
 
 `pkg/` then holds `orbyn_wasm.js`, its `.d.ts` and the `.wasm` file. `.cargo/config.toml` already sets the `getrandom` backend for the browser. Optionally shrink the module with `wasm-opt -Oz`.

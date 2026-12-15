@@ -206,6 +206,16 @@ jobs:
       - name: Device crates build for the web
         if: env.RUN == 'true'
         run: cargo check -p orbyn-crypto -p orbyn-sync -p orbyn-planner -p orbyn-contracts -p orbyn-auth-client -p orbyn-client -p orbyn-wasm -p orbyn-translog -p orbyn-engineering --target wasm32-unknown-unknown
+      - name: Round-trip a record through the packaged web bindings
+        if: env.RUN == 'true'
+        run: |
+          version=$(cargo tree --locked --target wasm32-unknown-unknown -p wasm-bindgen --depth 0 | awk 'NR == 1 { sub(/^v/, "", $2); print $2 }')
+          if [ "$(wasm-bindgen --version 2>/dev/null || true)" != "wasm-bindgen $version" ]; then
+            cargo install --locked wasm-bindgen-cli --version "=$version" --bin wasm-bindgen
+          fi
+          cargo build --locked -p orbyn-wasm --target wasm32-unknown-unknown
+          wasm-bindgen --target web --out-dir target/web-smoke target/wasm32-unknown-unknown/debug/orbyn_wasm.wasm
+          node crates/orbyn-wasm/package-smoke.mjs target/web-smoke
       - name: Generated wire types are committed
         if: env.RUN == 'true'
         run: |

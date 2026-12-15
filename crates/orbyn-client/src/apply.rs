@@ -3,6 +3,64 @@
 use super::*;
 
 impl Engine {
+    /// Hold changes until the native caller can return its entire report, including across
+    /// cancellation or a snapshot taken after a partial pass.
+    pub fn remember_applied(&mut self, zone: &str, page: Applied) -> Result<()> {
+        let pending = &mut self.zone_mut(zone)?.pending_applied;
+        pending.changed.extend(page.changed);
+        pending.removed.extend(page.removed);
+        pending.trashed.extend(page.trashed);
+        pending.quarantined.extend(page.quarantined);
+        pending.unverified_deletes.extend(page.unverified_deletes);
+        pending.evicted.extend(page.evicted);
+        pending.rejected.extend(page.rejected);
+        pending.more = page.more;
+        Ok(())
+    }
+
+    /// A completed pass returns these changes to its host exactly once.
+    pub fn take_applied(&mut self, zone: &str) -> Applied {
+        let Some(z) = self.zones.get_mut(zone) else {
+            return Applied::default();
+        };
+        let mut pending = std::mem::take(&mut z.pending_applied);
+        // A replacement can reuse an id. Report the old copy in trash and the live copy as
+        // changed, without asking the host to remove the new copy as well.
+        pending.removed.retain(|id| self.record(zone, id).is_none());
+        pending.changed.retain(|id| self.record(zone, id).is_some());
+        pending
+    }
+
+    pub fn has_unreported_changes(&self, zone: &str) -> bool {
+        self.zones
+            .get(zone)
+            .is_some_and(|z| z.pending_applied != Applied::default())
+    }
+
+    /// Persist the zone creator's responsibility until all envelope batches succeed.
+    pub fn set_sending_keys(&mut self, zone: &str, sending: bool) -> Result<()> {
+        self.zone_mut(zone)?.sending_keys = sending;
+        Ok(())
+    }
+
+    pub fn sending_keys(&self, zone: &str) -> bool {
+        self.zones.get(zone).is_some_and(|z| z.sending_keys)
+    }
+
+    /// A different zone now occupies this name. Old version numbers have no meaning here.
+    /// Save even never-uploaded edits for recovery instead of publishing them to the new zone.
+    pub fn replace_zone(&mut self, zone: &str, now_millis: u64) -> Result<Applied> {
+        let z = self.zone_mut(zone)?;
+        z.in_flight = None;
+        z.token = None;
+        z.quarantine.clear();
+        z.sending_keys = false;
+        z.refetch = Some(z.records.keys().cloned().collect());
+        let mut applied = Applied::default();
+        Self::finish_refetch(z, &mut applied, now_millis);
+        Ok(applied)
+    }
+
     /// Opens and merges one page of `GET /v1/zones/{zone}/changes` and moves
     /// the token on. Records that do not open are quarantined.
     ///

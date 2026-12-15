@@ -118,14 +118,14 @@ type TokenRow = (Uuid, String, Vec<u8>, Vec<u8>);
 
 /// How long one send may take before it counts as "try again later".
 pub const SEND_TIMEOUT: Duration = Duration::from_secs(10);
-/// The most devices one attempt of a job wakes. A full page makes the attempt a retry, so the next
-/// one takes the next page (the queue's backoff and attempt limit bound how many).
+/// The maximum number of devices read into memory per page.
 pub const MAX_DEVICES_PER_JOB: usize = 50;
 
 /// The handler's bounds, so a test can shorten them.
 #[derive(Clone, Copy, Debug)]
 pub struct Options {
     pub send_timeout: Duration,
+    /// Maximum recipients per query.
     pub max_devices: usize,
 }
 
@@ -184,10 +184,23 @@ pub async fn handle_zone_changed_with(
     else {
         return PushDelivery::GiveUp("the job does not name a zone and an account".to_owned());
     };
-    // Trusted devices with a token that subscribed to the zone, other than the author, that this
-    // job has not reached yet.
-    let rows: Result<Vec<TokenRow>, _> = sqlx::query_as(
-        "SELECT p.device_id, p.provider, p.sealed_token, p.token_digest
+    // Limit work to this account's initial token count even if new devices keep arriving.
+    let Ok(mut remaining) =
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM push_tokens WHERE account_id = $1")
+            .bind(account)
+            .fetch_one(pool)
+            .await
+    else {
+        return PushDelivery::Retry("the devices to wake could not be read".to_owned());
+    };
+    let page_size =
+        i64::try_from(options.max_devices.clamp(1, MAX_DEVICES_PER_JOB)).expect("bounded page");
+    let mut after: Option<Uuid> = None;
+    let mut retry = false;
+    while remaining > 0 {
+        let limit = remaining.min(page_size);
+        let rows: Result<Vec<TokenRow>, _> = sqlx::query_as(
+            "SELECT p.device_id, p.provider, p.sealed_token, p.token_digest
          FROM push_tokens p
          JOIN devices d ON d.id = p.device_id AND d.state = 'trusted'
          WHERE p.account_id = $1 AND p.device_id <> $2
@@ -195,64 +208,71 @@ pub async fn handle_zone_changed_with(
                        WHERE s.device_id = p.device_id AND (s.zone_id IS NULL OR s.zone_id = $3))
            AND NOT EXISTS (SELECT 1 FROM push_deliveries r
                            WHERE r.job_id = $4 AND r.device_id = p.device_id)
+           AND ($6::uuid IS NULL OR p.device_id > $6)
          ORDER BY p.device_id LIMIT $5",
-    )
-    .bind(account)
-    .bind(author)
-    .bind(zone)
-    .bind(job.id)
-    .bind(i64::try_from(options.max_devices).unwrap_or(i64::MAX))
-    .fetch_all(pool)
-    .await;
-    let Ok(rows) = rows else {
-        return PushDelivery::Retry("the devices to wake could not be read".to_owned());
-    };
-    // A full page means there may be more devices behind it: the job is retried, and the next
-    // attempt takes the next page, since the devices this one reached are in `push_deliveries`.
-    let mut retry = rows.len() >= options.max_devices;
-    for (device, provider, sealed, digest) in rows {
-        // A token that does not open (another setup sealed it, or it was copied from another
-        // device) or a provider we do not know is no token: it is deleted, and the device
-        // registers again at its next launch.
-        let opened = secrets.open_push_token(device, &sealed);
-        let token = opened
-            .as_deref()
-            .and_then(|bytes| std::str::from_utf8(bytes).ok());
-        let provider = PushProvider::parse(&provider);
-        let outcome = match (token, provider) {
-            (Some(token), Some(provider)) => {
-                let send = sender.send(Push {
-                    provider,
-                    token,
-                    collapse_key: COLLAPSE_KEY,
-                    message_id: message_id(job.id, device),
-                });
-                // A provider that never answers is "try again later", not a stuck job.
-                tokio::time::timeout(options.send_timeout, send)
-                    .await
-                    .unwrap_or(PushOutcome::Retry)
-            }
-            _ => PushOutcome::TokenInvalid,
+        )
+        .bind(account)
+        .bind(author)
+        .bind(zone)
+        .bind(job.id)
+        .bind(limit)
+        .bind(after)
+        .fetch_all(pool)
+        .await;
+        let Ok(rows) = rows else {
+            return PushDelivery::Retry("the devices to wake could not be read".to_owned());
         };
-        match outcome {
-            PushOutcome::Sent => {
-                // Remembered, so a retry of this job leaves this device alone. Losing it costs
-                // at worst one more wake-up.
-                let _ = sqlx::query(
-                    "INSERT INTO push_deliveries (job_id, device_id) VALUES ($1, $2)
+        // Advance past failures too. Only a later job attempt should retry these devices.
+        let full = rows.len() as i64 == limit;
+        remaining -= rows.len() as i64;
+        for (device, provider, sealed, digest) in rows {
+            after = Some(device);
+            // A token that does not open (another setup sealed it, or it was copied from another
+            // device) or a provider we do not know is no token: it is deleted, and the device
+            // registers again at its next launch.
+            let opened = secrets.open_push_token(device, &sealed);
+            let token = opened
+                .as_deref()
+                .and_then(|bytes| std::str::from_utf8(bytes).ok());
+            let provider = PushProvider::parse(&provider);
+            let outcome = match (token, provider) {
+                (Some(token), Some(provider)) => {
+                    let send = sender.send(Push {
+                        provider,
+                        token,
+                        collapse_key: COLLAPSE_KEY,
+                        message_id: message_id(job.id, device),
+                    });
+                    // A provider that never answers is "try again later", not a stuck job.
+                    tokio::time::timeout(options.send_timeout, send)
+                        .await
+                        .unwrap_or(PushOutcome::Retry)
+                }
+                _ => PushOutcome::TokenInvalid,
+            };
+            match outcome {
+                PushOutcome::Sent => {
+                    // Remembered, so a retry of this job leaves this device alone. Losing it costs
+                    // at worst one more wake-up.
+                    let _ = sqlx::query(
+                        "INSERT INTO push_deliveries (job_id, device_id) VALUES ($1, $2)
                      ON CONFLICT DO NOTHING",
-                )
-                .bind(job.id)
-                .bind(device)
-                .execute(pool)
-                .await;
-            }
-            PushOutcome::Retry => retry = true,
-            PushOutcome::TokenInvalid => {
-                if delete_token(pool, device, &digest).await.is_err() {
-                    retry = true;
+                    )
+                    .bind(job.id)
+                    .bind(device)
+                    .execute(pool)
+                    .await;
+                }
+                PushOutcome::Retry => retry = true,
+                PushOutcome::TokenInvalid => {
+                    if delete_token(pool, device, &digest).await.is_err() {
+                        retry = true;
+                    }
                 }
             }
+        }
+        if !full {
+            break;
         }
     }
     if retry {

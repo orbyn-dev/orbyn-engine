@@ -64,6 +64,8 @@ impl Engine {
             engine.zones.insert(
                 name,
                 ZoneState {
+                    pending_applied: z.pending_applied,
+                    sending_keys: z.sending_keys,
                     keys,
                     current: z.current.as_deref().map(key_id_of).transpose()?,
                     rotations,
@@ -86,6 +88,8 @@ impl Engine {
             .iter()
             .map(|(name, z)| {
                 let snapshot = ZoneSnapshot {
+                    pending_applied: z.pending_applied.clone(),
+                    sending_keys: z.sending_keys,
                     keys: z
                         .keys
                         .iter()

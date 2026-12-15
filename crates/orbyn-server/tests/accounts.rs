@@ -8789,15 +8789,18 @@ async fn a_retry_wakes_only_the_devices_that_failed_and_the_handler_is_bounded()
     assert!(matches!(answer, PushDelivery::Retry(_)));
     assert!(started.elapsed() < Duration::from_secs(5));
 
-    // A job wakes at most the number of devices given.
+    // Even with one device per page, a successful pass finishes in one attempt.
     let capped = Options {
         send_timeout: Duration::from_secs(10),
         max_devices: 1,
     };
     let sender = Recording::new(PushOutcome::Sent);
     let job = zone_job(p.account_id, Uuid::new_v4(), a_id);
-    handle_zone_changed_with(pool, Some(&secrets), &sender, &job, &capped).await;
-    assert_eq!(sender.seen.lock().expect("lock").len(), 1);
+    assert_eq!(
+        handle_zone_changed_with(pool, Some(&secrets), &sender, &job, &capped).await,
+        PushDelivery::Done
+    );
+    assert_eq!(sent_count(&sender), 2);
 }
 
 #[tokio::test]
@@ -8845,7 +8848,8 @@ async fn only_a_trusted_device_is_woken_even_when_it_keeps_its_token_and_subscri
 
 #[tokio::test]
 #[ignore = "needs DATABASE_URL"]
-async fn more_than_a_page_of_devices_are_all_woken_across_the_attempts_of_one_job() {
+async fn successful_pages_do_not_spend_the_retry_budget_and_failed_pages_do_not_starve_later_devices()
+ {
     use orbyn_core::push::{MAX_DEVICES_PER_JOB, PushDelivery, PushOutcome, handle_zone_changed};
     let _turn = TURN.lock().await;
     let server = server_with(push_limits()).await;
@@ -8854,7 +8858,7 @@ async fn more_than_a_page_of_devices_are_all_woken_across_the_attempts_of_one_jo
     server
         .put_push(&p.b_session, "fcm", &format!("b-{}", Uuid::new_v4()))
         .await;
-    let extras = 2 * MAX_DEVICES_PER_JOB + 20;
+    let extras = 10 * MAX_DEVICES_PER_JOB;
     for n in 0..extras {
         extra_device_with_token(&server, p.account_id, &format!("x{n}-{}", Uuid::new_v4())).await;
     }
@@ -8863,25 +8867,49 @@ async fn more_than_a_page_of_devices_are_all_woken_across_the_attempts_of_one_jo
     let secrets = secrets();
     let sender = Recording::new(PushOutcome::Sent);
     let job = zone_job(p.account_id, Uuid::new_v4(), a_id);
-    let mut attempts = 0;
-    loop {
-        attempts += 1;
-        match handle_zone_changed(pool, Some(&secrets), &sender, &job).await {
-            PushDelivery::Done => break,
-            PushDelivery::Retry(_) => {}
-            other => panic!("{other:?}"),
-        }
-        assert!(attempts < 10, "never finished");
-    }
-    // 121 devices at 50 a page: a full page is a retry, so it takes three attempts, and every
-    // device was woken exactly once.
-    assert_eq!(attempts, 3);
+    assert_eq!(
+        handle_zone_changed(pool, Some(&secrets), &sender, &job).await,
+        PushDelivery::Done
+    );
     let seen = sender.seen.lock().expect("lock").clone();
     assert_eq!(seen.len(), recipients);
     let mut tokens: Vec<&String> = seen.iter().map(|s| &s.1).collect();
     tokens.sort();
     tokens.dedup();
     assert_eq!(tokens.len(), recipients, "each device once");
+
+    struct FailFirstPage(std::sync::Mutex<Vec<String>>);
+    impl orbyn_core::push::PushSender for FailFirstPage {
+        fn send<'a>(
+            &'a self,
+            push: orbyn_core::push::Push<'a>,
+        ) -> orbyn_core::push::PushFuture<'a> {
+            let mut seen = self.0.lock().expect("lock");
+            seen.push(push.token.to_owned());
+            let outcome = if seen.len() <= MAX_DEVICES_PER_JOB {
+                PushOutcome::Retry
+            } else {
+                PushOutcome::Sent
+            };
+            Box::pin(async move { outcome })
+        }
+    }
+    let job = zone_job(p.account_id, Uuid::new_v4(), a_id);
+    let mixed = FailFirstPage(std::sync::Mutex::new(Vec::new()));
+    assert!(matches!(
+        handle_zone_changed(pool, Some(&secrets), &mixed, &job).await,
+        PushDelivery::Retry(_)
+    ));
+    let first = mixed.0.lock().expect("lock").clone();
+    assert_eq!(first.len(), recipients);
+    assert_eq!(
+        handle_zone_changed(pool, Some(&secrets), &mixed, &job).await,
+        PushDelivery::Done
+    );
+    assert_eq!(
+        &mixed.0.lock().expect("lock")[recipients..],
+        &first[..MAX_DEVICES_PER_JOB]
+    );
 }
 
 #[tokio::test]
