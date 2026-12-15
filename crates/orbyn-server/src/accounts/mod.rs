@@ -11,6 +11,7 @@ use orbyn_contracts as wire;
 use orbyn_core::accounts::{self, AccountError};
 use uuid::Uuid;
 
+mod approval_email;
 mod support;
 
 use support::{Answer, bytes, fixed, id, new_device, wire_device, wire_session};
@@ -53,6 +54,11 @@ pub(crate) fn routes() -> Router<AppState> {
         .route(
             "/v1/devices/current/push-token",
             axum::routing::put(register_push_token).delete(remove_push_token),
+        )
+        .route("/v1/devices/approval-email", post(approval_email::send))
+        .route(
+            "/v1/devices/approval-email/verify",
+            post(approval_email::verify),
         )
         .route("/v1/devices/approvals", post(create_approval))
         .route("/v1/devices/approvals/{id}", get(approval))

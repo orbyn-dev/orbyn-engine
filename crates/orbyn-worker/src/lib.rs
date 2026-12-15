@@ -126,7 +126,11 @@ impl Mailer {
 /// Delivers one email job. Failures are retried by the queue's backoff until the message is 24
 /// hours old.
 pub async fn deliver_email(job: &jobs::Job, mailer: &Mailer) -> Outcome {
-    match mail::deliver(job, mailer.secrets.as_deref(), mailer.sender.as_ref()).await {
+    delivery_outcome(mail::deliver(job, mailer.secrets.as_deref(), mailer.sender.as_ref()).await)
+}
+
+fn delivery_outcome(delivery: Delivery) -> Outcome {
+    match delivery {
         Delivery::Sent => Outcome::Done,
         Delivery::Retry(reason) => Outcome::Retry(reason),
         Delivery::GiveUp(reason) => Outcome::GiveUp(reason),
@@ -343,7 +347,15 @@ pub async fn run(
                 let pool = db.pool();
                 let work = async {
                     if job.kind == mail::JOB_KIND {
-                        deliver_email(&job, &mailer).await
+                        delivery_outcome(
+                            mail::deliver_queued_job(
+                                pool,
+                                &job,
+                                mailer.secrets.as_deref(),
+                                mailer.sender.as_ref(),
+                            )
+                            .await,
+                        )
                     } else if job.kind == orbyn_store::ZONE_CHANGED_JOB {
                         zone_changed(&job, &db, &mailer).await
                     } else if job.kind == orbyn_store::SERVICE_KEY_RETIRE_JOB {

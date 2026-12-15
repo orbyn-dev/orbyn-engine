@@ -10378,6 +10378,9 @@ async fn a_described_device_is_approved_only_under_the_v3_message() {
     assert_eq!(b["approval_endorsement_hash"], json!(b64(&hash)));
 }
 
+#[path = "accounts/approval_email.rs"]
+mod approval_email;
+
 #[path = "accounts/compute_web.rs"]
 mod compute_web;
 

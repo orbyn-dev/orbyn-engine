@@ -40,6 +40,11 @@ const FOOTER_TEXT: &str = "--\nSent by Orbyn because of an action on your accoun
 pub(super) fn render(mail: &Mail) -> Option<Rendered> {
     let value = mail.code.as_deref()?;
     match mail.kind {
+        Kind::ApprovalLink => Some(device_help(http_link(value)?, true)),
+        Kind::ApprovalCode if value.len() == 8 && value.bytes().all(|b| b.is_ascii_digit()) => {
+            Some(device_help(value, false))
+        }
+        Kind::ApprovalCode => None,
         Kind::VerifyEmail => Some(code_email(value)),
         Kind::SignUpAttempt => {
             let (at, link) = time_and_link(value)?;
@@ -104,6 +109,36 @@ fn escape(text: &str) -> String {
 }
 
 // ---- the three emails ----
+
+fn device_help(value: &str, link: bool) -> Rendered {
+    let (subject, instructions) = if link {
+        (
+            "Review a new Orbyn device",
+            "Open Orbyn Account in the trusted browser profile you used to sign up. Check the device and compare all six digits on both screens before confirming.",
+        )
+    } else {
+        (
+            "Your Orbyn device help code",
+            "Enter these eight digits on the device that requested help to find your account and trusted device count. The code expires in ten minutes. Never share it.",
+        )
+    };
+    let warning =
+        "This message does not approve a device. If you didn’t request it, ignore this email.";
+    let mut html = Html::new(subject);
+    html.heading(subject);
+    html.paragraph(instructions);
+    if link {
+        html.button(value, "Review devices");
+    } else {
+        html.code(value);
+    }
+    html.quiet(warning);
+    Rendered {
+        subject: subject.to_owned(),
+        text: format!("{subject}\n\n{instructions}\n\n{value}\n\n{warning}\n\n{FOOTER_TEXT}\n"),
+        html: html.finish(),
+    }
+}
 
 fn code_email(code: &str) -> Rendered {
     let code = spaced(code);

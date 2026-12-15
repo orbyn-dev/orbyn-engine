@@ -10,7 +10,10 @@
 //! - The SMTP sender lives in `orbyn-worker`. [`LogOnly`] is what the worker uses with no SMTP
 //!   configured, and [`Capture`] is what tests use to read what would have been sent.
 
+mod dispatch;
 mod render;
+
+pub use dispatch::deliver_queued_job;
 
 pub use render::Rendered;
 
@@ -29,12 +32,22 @@ use zeroize::Zeroizing;
 pub const JOB_KIND: &str = "email";
 /// A message still unsent this long after it was queued is dropped.
 pub const GIVE_UP_AFTER: Duration = Duration::from_secs(24 * 60 * 60);
+fn lifetime(kind: &str) -> u64 {
+    if kind == Kind::ApprovalCode.as_str() {
+        10 * 60
+    } else {
+        GIVE_UP_AFTER.as_secs()
+    }
+}
+
 /// Attempts an email job gets: the queue's backoff caps at ten minutes, so 24 hours is about 150.
 const MAX_ATTEMPTS: i32 = 200;
 
 /// What a message says.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
+    ApprovalCode,
+    ApprovalLink,
     /// The 8-character code that proves an address (`K7QMR4TW`; shown as `K7QM-R4TW`), after
     /// sign-up or when asked for again.
     VerifyEmail,
@@ -49,6 +62,8 @@ pub enum Kind {
 impl Kind {
     pub fn as_str(self) -> &'static str {
         match self {
+            Self::ApprovalCode => "approval_code",
+            Self::ApprovalLink => "approval_link",
             Self::VerifyEmail => "verify_email",
             Self::SignUpAttempt => "sign_up_attempt",
             Self::DeletionScheduled => "deletion_scheduled",
@@ -58,6 +73,8 @@ impl Kind {
 
     fn parse(text: &str) -> Option<Self> {
         match text {
+            "approval_code" => Some(Self::ApprovalCode),
+            "approval_link" => Some(Self::ApprovalLink),
             "verify_email" => Some(Self::VerifyEmail),
             "sign_up_attempt" => Some(Self::SignUpAttempt),
             "deletion_scheduled" => Some(Self::DeletionScheduled),
@@ -96,6 +113,7 @@ impl Mail {
     /// up: `the message couldn't be built (<reason>)`. Never the address or the value.
     pub fn cannot_build_reason(&self) -> &'static str {
         match (self.kind, &self.code) {
+            (Kind::ApprovalLink | Kind::ApprovalCode, _) => "the device help message is incomplete",
             (Kind::VerifyEmail, _) => "the message couldn't be built (it has no code)",
             (Kind::DeleteUnused, _) => "the message couldn't be built (it has no link)",
             (_, None) => "the message couldn't be built (it has no time)",
@@ -114,6 +132,8 @@ impl Mail {
 /// An email kind in plain words, for the log: from the kind name in a queue entry.
 pub fn kind_in_words(kind: &str) -> &'static str {
     match Kind::parse(kind) {
+        Some(Kind::ApprovalCode) => "device help code",
+        Some(Kind::ApprovalLink) => "device help link",
         Some(Kind::VerifyEmail) => "verification code",
         Some(Kind::SignUpAttempt) => "sign-up notice",
         Some(Kind::DeletionScheduled) => "account deletion notice",
@@ -420,7 +440,7 @@ pub fn payload(secrets: &AuthSecrets, job: Uuid, mail: &Mail, queued_at: u64) ->
     Some(json!({
         "kind": mail.kind.as_str(),
         "account": mail.account,
-        "give_up_at": queued_at + GIVE_UP_AFTER.as_secs(),
+        "give_up_at": queued_at + lifetime(mail.kind.as_str()),
         "sealed": base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(sealed),
     }))
 }
@@ -432,7 +452,16 @@ pub async fn enqueue<'e, E: PgExecutor<'e>>(
     secrets: &AuthSecrets,
     mail: &Mail,
 ) -> Result<(), sqlx::Error> {
-    let id = Uuid::new_v4();
+    enqueue_with_id(executor, secrets, mail, Uuid::new_v4()).await
+}
+
+/// An approval code uses its challenge ID for the job so a retry can check liveness.
+pub(crate) async fn enqueue_with_id<'e, E: PgExecutor<'e>>(
+    executor: E,
+    secrets: &AuthSecrets,
+    mail: &Mail,
+    id: Uuid,
+) -> Result<(), sqlx::Error> {
     let payload = payload(secrets, id, mail, unix_now())
         .ok_or(sqlx::Error::Protocol("an email could not be sealed".into()))?;
     jobs::enqueue_with_id(executor, id, JOB_KIND, payload, None, MAX_ATTEMPTS).await?;
@@ -470,12 +499,12 @@ async fn deliver_at(
         .as_str()
         .and_then(|text| Uuid::parse_str(text).ok());
     let give_up_at = job.payload["give_up_at"].as_u64();
-    if give_up_at.is_none_or(|at| now > at) {
+    if give_up_at.is_none_or(|at| now > at || (now == at && kind == Kind::ApprovalCode.as_str())) {
         log_not_sent(kind, account);
         // How long it really waited: from when it was queued (the limit before its give-up time)
         // to now.
         let waited = give_up_at
-            .map(|at| now.saturating_sub(at.saturating_sub(GIVE_UP_AFTER.as_secs())))
+            .map(|at| now.saturating_sub(at.saturating_sub(lifetime(kind))))
             .unwrap_or(GIVE_UP_AFTER.as_secs());
         return Delivery::GiveUp(format!(
             "it waited in the queue for {} and expired",
@@ -530,7 +559,7 @@ pub async fn deliver_queued(
     while let Some(job) =
         jobs::claim_kind(pool, &worker, Duration::from_secs(60), Some(JOB_KIND)).await?
     {
-        match deliver(&job, Some(secrets), sender).await {
+        match deliver_queued_job(pool, &job, Some(secrets), sender).await {
             Delivery::Sent => {
                 jobs::complete(pool, job.id, &worker).await?;
                 delivered += 1;
@@ -703,6 +732,25 @@ mod tests {
             Delivery::GiveUp("it waited in the queue for 24 hours 5 minutes and expired".into())
         );
         assert!(late.sent().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_device_code_cannot_be_sent_at_or_after_expiry() {
+        let secrets = secrets();
+        let mut message = mail(Some("01234567"));
+        message.kind = Kind::ApprovalCode;
+        let id = Uuid::new_v4();
+        let mut item = job(payload(&secrets, id, &message, 100).expect("payload"));
+        item.id = id;
+        assert_eq!(item.payload["give_up_at"], 700);
+        let capture = Capture::default();
+        for now in [700, 701] {
+            assert!(matches!(
+                deliver_at(&item, Some(&secrets), &capture, now).await,
+                Delivery::GiveUp(_)
+            ));
+        }
+        assert!(capture.sent().is_empty());
     }
 
     #[tokio::test]
