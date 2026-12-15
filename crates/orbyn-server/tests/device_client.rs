@@ -68,11 +68,15 @@ impl Server {
 
     /// The same, with sign-up open or by invite.
     async fn start_mode(mode: orbyn_core::SignupMode) -> Self {
+        let setup = SETUP.get_or_init(|| AuthSecrets::generate().to_string());
+        Self::with_setup(mode, setup).await
+    }
+
+    async fn with_setup(mode: orbyn_core::SignupMode, setup: &str) -> Self {
         let url =
             std::env::var("DATABASE_URL").expect("set DATABASE_URL to run the Postgres tests");
         let db = Database::connect(&url).await.expect("connect to Postgres");
         db.migrate().await.expect("migrate");
-        let setup = SETUP.get_or_init(|| AuthSecrets::generate().to_string());
         let secrets = AuthSecrets::from_encoded(setup).expect("setup");
         // Every test signs up from the one loopback address: the start throttle is not what these
         // tests are about.
@@ -1111,3 +1115,6 @@ async fn compute_device_registers_and_internal_session_check_is_read_only() {
         .expect("response");
     assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
 }
+
+#[path = "device_client/rotation.rs"]
+mod rotation;

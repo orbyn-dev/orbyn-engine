@@ -137,20 +137,34 @@ impl Accounts {
             Vec<u8>,
             Vec<u8>,
             Option<Uuid>,
+            i32,
         );
         // Read again under the row's lock: two verifications of one sign-up take turns, and the
         // second finds it gone.
         self.step("row-lock");
         let row: Option<Row> = sqlx::query_as(
             "SELECT email, decoy, password_file, device_name, device_platform, device_app,
-                    device_signing_key, device_agreement_key, invite_id
+                    device_signing_key, device_agreement_key, invite_id, setup_version
              FROM pending_signups WHERE id = $1 AND expires_at > now() FOR UPDATE",
         )
         .bind(signup_id)
         .fetch_optional(&mut *tx)
         .await?;
-        let (email, decoy, password_file, name, platform, app, signing, agreement, invite_id) =
-            row.ok_or(AccountError::InvalidEmailCode)?;
+        let (
+            email,
+            decoy,
+            password_file,
+            name,
+            platform,
+            app,
+            signing,
+            agreement,
+            invite_id,
+            version,
+        ) = row.ok_or(AccountError::InvalidEmailCode)?;
+        self.secrets
+            .by_version(version)
+            .ok_or(AccountError::InvalidEmailCode)?;
         self.step("code-lock");
         let record: Option<(Vec<u8>, i32)> = sqlx::query_as(
             "SELECT salt, wrong_guesses FROM signup_codes
@@ -197,12 +211,13 @@ impl Accounts {
             .execute(&mut *tx)
             .await?;
         let account_id: Option<Uuid> = sqlx::query_scalar(
-            "INSERT INTO accounts (id, email, password_file, email_verified_at)
-             VALUES ($1, $2, $3, now()) ON CONFLICT (email) DO NOTHING RETURNING id",
+            "INSERT INTO accounts (id, email, password_file, email_verified_at,setup_version)
+             VALUES ($1, $2, $3, now(),$4) ON CONFLICT (email) DO NOTHING RETURNING id",
         )
         .bind(new_account_id()?)
         .bind(&email)
         .bind(&password_file)
+        .bind(version)
         .fetch_optional(&mut *tx)
         .await?;
         let Some(account_id) = account_id else {

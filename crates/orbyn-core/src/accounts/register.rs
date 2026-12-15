@@ -13,6 +13,11 @@ impl Accounts {
         }
     }
 
+    /// Legacy clients can omit the setup generation only while writing version one.
+    pub fn registration_version(&self) -> Option<i32> {
+        (self.secrets.active != 1).then_some(self.secrets.active)
+    }
+
     /// The first sign-up step. It touches no account, so it says nothing about
     /// whether the email is taken.
     pub async fn register_start(
@@ -43,11 +48,15 @@ impl Accounts {
         client: &Client,
         email: &str,
         upload: &[u8],
+        setup_version: Option<i32>,
         device: &NewDevice,
         signature: &[u8; 64],
         invite: Option<&str>,
         proof: Option<(&str, u32)>,
     ) -> Result<Uuid> {
+        if setup_version.unwrap_or(1) != self.secrets.active {
+            return Err(AccountError::InvalidRequest);
+        }
         let started = std::time::Instant::now();
         let result = self
             .register_finish_inner(client, email, upload, device, signature, invite, proof)

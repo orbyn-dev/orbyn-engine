@@ -13,6 +13,7 @@ impl Accounts {
         email: &str,
         request: &[u8],
         trusted: Option<&TrustedStart>,
+        rotation_request: Option<&[u8]>,
     ) -> Result<LoginChallenge> {
         let email = normalize_email(email).ok_or(AccountError::InvalidEmail)?;
         let email_subject = self.secrets.digest("login-email", email.as_bytes());
@@ -65,24 +66,28 @@ impl Accounts {
         let request = CredentialRequest::<Suite>::deserialize(request)
             .map_err(|_| AccountError::InvalidRequest)?;
 
-        let account: Option<(Uuid, Vec<u8>)> =
-            sqlx::query_as("SELECT id, password_file FROM accounts WHERE email = $1")
+        let account: Option<(Uuid, Vec<u8>, i32)> =
+            sqlx::query_as("SELECT id, password_file,setup_version FROM accounts WHERE email = $1")
                 .bind(&email)
                 .fetch_optional(&self.pool)
                 .await?;
-        let (account_id, password_file) = match account {
-            Some((id, bytes)) => (
+        let (account_id, password_file, version, setup) = match account
+            .and_then(|(id, b, v)| self.secrets.by_version(v).map(|s| (id, b, v, s)))
+        {
+            Some((id, bytes, v, s)) => (
                 Some(id),
                 Some(
                     ServerRegistration::<Suite>::deserialize(&bytes)
                         .map_err(|_| AccountError::Internal)?,
                 ),
+                v,
+                s,
             ),
-            None => (None, None),
+            None => (None, None, self.secrets.active, self.secrets.setup()),
         };
         let start = ServerLogin::start(
             &mut OsRng,
-            self.secrets.setup(),
+            setup,
             password_file,
             request,
             email.as_bytes(),
@@ -93,6 +98,18 @@ impl Accounts {
         )
         .map_err(|_| AccountError::InvalidRequest)?;
 
+        let rotation = if let Some(request) =
+            rotation_request.filter(|_| trusted && version < self.secrets.active)
+        {
+            let request = RegistrationRequest::<Suite>::deserialize(request)
+                .map_err(|_| AccountError::InvalidRequest)?;
+            let answer =
+                ServerRegistration::<Suite>::start(self.secrets.setup(), request, email.as_bytes())
+                    .map_err(|_| AccountError::InvalidRequest)?;
+            Some((self.secrets.active, answer.message.serialize().to_vec()))
+        } else {
+            None
+        };
         let login_id = Uuid::new_v4();
         let state = zeroize::Zeroizing::new(start.state.serialize().to_vec());
         let sealed = self
@@ -105,8 +122,8 @@ impl Accounts {
             )
             .map_err(|_| AccountError::Internal)?;
         sqlx::query(
-            "INSERT INTO login_states (id, account_id, email_subject, trusted_start, trusted_signer, sealed, expires_at)
-             VALUES ($1, $2, $3, $4, $5, $6, now() + make_interval(secs => $7))",
+            "INSERT INTO login_states (id, account_id, email_subject, trusted_start, trusted_signer, sealed, expires_at,setup_version)
+             VALUES ($1, $2, $3, $4, $5, $6, now() + make_interval(secs => $7),$8)",
         )
         .bind(login_id)
         .bind(account_id)
@@ -114,10 +131,11 @@ impl Accounts {
         .bind(trusted)
         .bind(trusted_signer)
         .bind(sealed.to_bytes())
-        .bind(LOGIN_STATE_TTL.as_secs_f64())
+        .bind(LOGIN_STATE_TTL.as_secs_f64()).bind(version)
         .execute(&self.pool)
         .await?;
         Ok(LoginChallenge {
+            rotation,
             login_id,
             response: start.message.serialize().to_vec(),
         })
@@ -133,18 +151,22 @@ impl Accounts {
         finalization: &[u8],
         device: &NewDevice,
         signature: &[u8; 64],
+        rotation: Option<&RotationUpload>,
     ) -> Result<NewSession> {
         let name = device.checked_name()?;
         // Taken and deleted at once: a sign-in state is used at most once.
         let row: Option<LoginStateRow> = sqlx::query_as(
             "DELETE FROM login_states WHERE id = $1 AND expires_at > now()
-             RETURNING account_id, email_subject, trusted_start, sealed, trusted_signer",
+             RETURNING account_id, email_subject, trusted_start, sealed, trusted_signer,setup_version",
         )
         .bind(login_id)
         .fetch_optional(&self.pool)
         .await?;
-        let (account_id, email_subject, trusted_start, sealed, trusted_signer) =
+        let (account_id, email_subject, trusted_start, sealed, trusted_signer, version) =
             row.ok_or(AccountError::LoginFailed)?;
+        self.secrets
+            .by_version(version)
+            .ok_or(AccountError::LoginFailed)?;
         let state = Sealed::from_bytes(&sealed)
             .and_then(|sealed| {
                 self.secrets.state_key().open(
@@ -200,6 +222,29 @@ impl Accounts {
             && self
                 .is_trusted_device(account_id, &device.keys.signing)
                 .await?;
+        let replacement = if let Some(r) = rotation {
+            if !skips || r.version != self.secrets.active || version >= r.version {
+                return Err(AccountError::LoginFailed);
+            }
+            let msg =
+                orbyn_auth_client::rotation_message(login_id.as_bytes(), r.version, &r.upload);
+            orbyn_crypto::verify(
+                &device.keys,
+                orbyn_auth_client::ROTATION_CONTEXT,
+                &msg,
+                &r.signature,
+            )
+            .map_err(|_| AccountError::InvalidSignature)?;
+            let record = RegistrationUpload::<Suite>::deserialize(&r.upload)
+                .map_err(|_| AccountError::InvalidRequest)?;
+            Some(
+                ServerRegistration::<Suite>::finish(record)
+                    .serialize()
+                    .to_vec(),
+            )
+        } else {
+            None
+        };
         let second_factor = !skips && self.totp_enabled(account_id).await?;
         let give_back = async {
             if let Ok(subject) = <[u8; 32]>::try_from(email_subject.as_slice()) {
@@ -213,17 +258,50 @@ impl Accounts {
             Ok::<(), AccountError>(())
         };
         if second_factor {
-            let login_id = self.begin_second_factor(account_id, device, &name).await?;
+            let login_id = self
+                .begin_second_factor(account_id, device, &name, version)
+                .await?;
             give_back.await?;
             return Err(AccountError::SecondFactorRequired { login_id });
         }
         let session = self
-            .complete_login(client, account_id, device, &name)
+            .complete_login(
+                client,
+                account_id,
+                device,
+                &name,
+                self.lock_login(account_id, version).await?,
+                replacement.as_deref(),
+            )
             .await?;
         // A sign-in that worked gives back the start it was counted for, to the
         // same bucket, so the owner's own sign-ins never use up the per-email limit.
         give_back.await?;
         Ok(session)
+    }
+
+    /// Both sign-in paths lock the account before any challenge, factor or device.
+    /// The caller passes this transaction to complete_login so a failed session rolls back
+    /// the factor spend, audit records and any password upgrade together.
+    pub(super) async fn lock_login(
+        &self,
+        account_id: Uuid,
+        version: i32,
+    ) -> Result<Transaction<'static, Postgres>> {
+        let mut tx = self.pool.begin().await?;
+        // The account first (the deletion takes it before the devices), then the device row. `FOR NO
+        // KEY UPDATE` serializes sign-ins, which the pending-device cap below needs, while still letting
+        // other transactions' foreign-key checks (`FOR KEY SHARE`) on this account through.
+        self.secrets
+            .by_version(version)
+            .ok_or(AccountError::LoginFailed)?;
+        sqlx::query("SELECT id FROM accounts WHERE id = $1 AND setup_version=$2 FOR NO KEY UPDATE")
+            .bind(account_id)
+            .bind(version)
+            .fetch_optional(&mut *tx)
+            .await?
+            .ok_or(AccountError::LoginFailed)?;
+        Ok(tx)
     }
 
     /// Adds the device (pending, unless the account already knows it) and signs it in. The step
@@ -234,15 +312,9 @@ impl Accounts {
         account_id: Uuid,
         device: &NewDevice,
         name: &str,
+        mut tx: Transaction<'_, Postgres>,
+        replacement: Option<&[u8]>,
     ) -> Result<NewSession> {
-        let mut tx = self.pool.begin().await?;
-        // The account first (the deletion takes it before the devices), then the device row. `FOR NO
-        // KEY UPDATE` serializes sign-ins, which the pending-device cap below needs, while still letting
-        // other transactions' foreign-key checks (`FOR KEY SHARE`) on this account through.
-        sqlx::query("SELECT id FROM accounts WHERE id = $1 FOR NO KEY UPDATE")
-            .bind(account_id)
-            .execute(&mut *tx)
-            .await?;
         let existing: Option<(Uuid, Vec<u8>, String)> = sqlx::query_as(
             "SELECT id, agreement_key, state FROM devices
              WHERE account_id = $1 AND signing_key = $2 AND state <> 'removed' FOR UPDATE",
@@ -286,6 +358,17 @@ impl Accounts {
                 (id, DeviceState::Pending)
             }
         };
+        if let Some(record) = replacement {
+            if state != DeviceState::Trusted {
+                return Err(AccountError::LoginFailed);
+            }
+            sqlx::query("UPDATE accounts SET password_file=$1,setup_version=$2 WHERE id=$3")
+                .bind(record)
+                .bind(self.secrets.active)
+                .bind(account_id)
+                .execute(&mut *tx)
+                .await?;
+        }
         let session = sessions::issue(&mut tx, account_id, device_id, state).await?;
         self.audit(
             &mut *tx,

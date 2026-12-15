@@ -74,6 +74,7 @@ async fn register_start(
         .register_start(&client, &body.email, &bytes(&body.registration_request)?)
         .await?;
     Ok(Json(wire::RegisterStarted {
+        setup_version: service(&state)?.registration_version(),
         registration_response: encode(&response),
     }))
 }
@@ -88,6 +89,7 @@ async fn register_finish(
             &client,
             &body.email,
             &bytes(&body.registration_upload)?,
+            body.setup_version,
             &new_device(&body.device)?,
             &fixed(&body.device_signature)?,
             body.invite.as_deref(),
@@ -155,9 +157,20 @@ async fn login_start(
             &body.email,
             &bytes(&body.credential_request)?,
             trusted.as_ref(),
+            body.rotation_request
+                .as_deref()
+                .map(bytes)
+                .transpose()?
+                .as_deref(),
         )
         .await?;
     Ok(Json(wire::LoginStarted {
+        rotation: challenge
+            .rotation
+            .map(|(version, response)| wire::RotationChallenge {
+                version,
+                registration_response: encode(&response),
+            }),
         login_id: challenge.login_id.to_string(),
         credential_response: encode(&challenge.response),
     }))
@@ -168,6 +181,14 @@ async fn login_finish(
     Caller(client): Caller,
     Body(body): Body<wire::LoginFinish>,
 ) -> Answer<Json<wire::SessionCreated>> {
+    let rotation = match body.rotation {
+        Some(r) => Some(orbyn_core::accounts::RotationUpload {
+            version: r.version,
+            upload: bytes(&r.registration_upload)?,
+            signature: fixed(&r.signature)?,
+        }),
+        None => None,
+    };
     let session = service(&state)?
         .login_finish(
             &client,
@@ -175,6 +196,7 @@ async fn login_finish(
             &bytes(&body.credential_finalization)?,
             &new_device(&body.device)?,
             &fixed(&body.device_signature)?,
+            rotation.as_ref(),
         )
         .await?;
     Ok(Json(wire_session(session)))

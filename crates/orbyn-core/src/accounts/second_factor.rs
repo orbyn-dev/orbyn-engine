@@ -120,6 +120,7 @@ impl Accounts {
         account_id: Uuid,
         device: &NewDevice,
         name: &str,
+        version: i32,
     ) -> Result<Uuid> {
         let login_id = Uuid::new_v4();
         let body = serde_json::json!({
@@ -140,13 +141,14 @@ impl Accounts {
             )
             .map_err(|_| AccountError::Internal)?;
         sqlx::query(
-            "INSERT INTO second_factor_states (id, account_id, sealed, expires_at)
-             VALUES ($1, $2, $3, now() + make_interval(secs => $4))",
+            "INSERT INTO second_factor_states (id, account_id, sealed, expires_at,setup_version)
+             VALUES ($1, $2, $3, now() + make_interval(secs => $4),$5)",
         )
         .bind(login_id)
         .bind(account_id)
         .bind(sealed.to_bytes())
         .bind(LOGIN_STATE_TTL.as_secs_f64())
+        .bind(version)
         .execute(&self.pool)
         .await?;
         Ok(login_id)

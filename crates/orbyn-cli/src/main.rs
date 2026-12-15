@@ -28,8 +28,10 @@ enum Command {
     Migrate,
     /// Print a new value for ORBYN_AUTH_SETUP, the sign-in secret. Generate it
     /// once per deployment and keep it in the secret store: every replica needs
-    /// the same value, and a new one makes every existing password unusable.
+    /// the same value. Use the rotation guide to migrate an existing installation.
     AuthSetup,
+    /// Export the stable support key for rotation from a legacy ORBYN_AUTH_SETUP.
+    AuthSupportKey,
     /// The key service (Standard protection).
     #[command(subcommand)]
     Keyservice(Keyservice),
@@ -96,6 +98,17 @@ async fn main() -> ExitCode {
     if let Command::Health { address } = &cli.command {
         return health(address).await;
     }
+    if let Command::AuthSupportKey = &cli.command {
+        let Some(key) = std::env::var("ORBYN_AUTH_SETUP")
+            .ok()
+            .and_then(|v| orbyn_core::accounts::AuthSecrets::support_key(&v).ok())
+        else {
+            eprintln!("A legacy ORBYN_AUTH_SETUP is required.");
+            return ExitCode::FAILURE;
+        };
+        println!("{}", key.as_str());
+        return ExitCode::SUCCESS;
+    }
     if let Command::AuthSetup = &cli.command {
         println!("{}", orbyn_core::accounts::AuthSecrets::generate().as_str());
         return ExitCode::SUCCESS;
@@ -134,6 +147,7 @@ async fn main() -> ExitCode {
         Command::Invite { .. }
         | Command::Health { .. }
         | Command::AuthSetup
+        | Command::AuthSupportKey
         | Command::Keyservice(_) => Ok(()),
     };
     match result {

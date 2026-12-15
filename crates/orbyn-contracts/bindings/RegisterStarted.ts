@@ -7,4 +7,4 @@ export type RegisterStarted = {
 /**
  * The OPAQUE registration response.
  */
-registration_response: string, };
+registration_response: string, setup_version?: number, };
