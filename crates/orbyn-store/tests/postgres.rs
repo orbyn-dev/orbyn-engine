@@ -710,6 +710,50 @@ async fn a_subscribed_device_gets_one_zone_changed_job_per_token() {
 
 #[tokio::test]
 #[ignore = "needs DATABASE_URL"]
+async fn a_change_before_the_first_listen_prompts_a_resync() {
+    let (writer, db) = store().await;
+    let me = trusted(&db).await;
+    let phone = device(&db, me.account_id, "trusted").await;
+    let url = std::env::var("DATABASE_URL").expect("DATABASE_URL");
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .connect(&url)
+        .await
+        .expect("listener pool");
+    // Hold the listener's only connection until the initial comparison and commit finish.
+    let held = pool.acquire().await.expect("hold");
+    let hub = Hub::start(pool.clone());
+    let replica = Store::new(db.pool().clone(), hub);
+    let mut feed = replica.feed(&phone).await.expect("feed");
+    assert!(
+        replica
+            .list_zones(&phone, None)
+            .await
+            .expect("zones")
+            .0
+            .is_empty()
+    );
+    writer.create_zone(&me, "inbox").await.expect("commit");
+    drop(held);
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(5), feed.next())
+            .await
+            .expect("resync"),
+        Some(Notice::Resync)
+    );
+    assert_eq!(
+        replica
+            .list_zones(&phone, None)
+            .await
+            .expect("zones")
+            .0
+            .len(),
+        1
+    );
+}
+
+#[tokio::test]
+#[ignore = "needs DATABASE_URL"]
 async fn other_devices_hear_committed_changes_across_replicas() {
     let (store, db) = store().await;
     // A second replica: its own pool and listener on the same database.

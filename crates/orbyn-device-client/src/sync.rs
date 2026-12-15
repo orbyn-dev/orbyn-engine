@@ -10,6 +10,7 @@ use crate::status::{SyncState, SyncStatus};
 use crate::{Clock, DeviceApi, KeyStore};
 use orbyn_client::{Applied, ClientError, Engine, RefusedEnvelope, Snapshot};
 use orbyn_contracts as wire;
+use std::collections::BTreeSet;
 
 /// How many conflicts one zone's upload merges inside a pass before the pass gives up on it.
 const MAX_CONFLICT_ROUNDS: usize = 8;
@@ -65,17 +66,6 @@ pub(crate) fn segment(text: &str) -> String {
     out
 }
 
-fn merge(into: &mut Applied, from: Applied) {
-    into.changed.extend(from.changed);
-    into.removed.extend(from.removed);
-    into.trashed.extend(from.trashed);
-    into.quarantined.extend(from.quarantined);
-    into.unverified_deletes.extend(from.unverified_deletes);
-    into.evicted.extend(from.evicted);
-    into.rejected.extend(from.rejected);
-    into.more = from.more;
-}
-
 impl<A: DeviceApi, S: KeyStore, C: Clock> DeviceClient<A, S, C> {
     fn now_millis(&self) -> u64 {
         u64::try_from(self.clock.now_secs()).unwrap_or(0) * 1000
@@ -121,8 +111,8 @@ impl<A: DeviceApi, S: KeyStore, C: Clock> DeviceClient<A, S, C> {
 
     /// One pass over the whole account: the device list, the zone keys other devices sent, then
     /// every zone that changed on the server or has local changes, pulled and pushed. A failure
-    /// of the network is [`DeviceError::Transport`] and changes nothing: whatever was staged
-    /// stays staged, and the next pass sends it. The status reflects the result either way.
+    /// of the network is [`DeviceError::Transport`] and leaves undelivered reports and unacknowledged
+    /// work in the engine for the next successful pass.
     pub async fn sync_all(&self, engine: &mut Engine) -> Result<SyncReport, DeviceError> {
         self.set_state(SyncState::Syncing);
         let result = self.sync_all_inner(engine).await;
@@ -153,14 +143,17 @@ impl<A: DeviceApi, S: KeyStore, C: Clock> DeviceClient<A, S, C> {
         )?;
         let accepted = engine.accept_envelopes(&envelopes.envelopes, &devices);
         for zone in &accepted.zones {
-            engine.retry_quarantined(zone, now);
+            let recovered = engine.retry_quarantined(zone, now);
+            engine
+                .remember_applied(zone, recovered)
+                .map_err(engine_error)?;
         }
         report.keys_accepted = accepted.zones;
         report.keys_refused = accepted.refused;
 
         // The zones on the server, and which differ from this device's view.
-        let mut on_server: Vec<(String, bool)> = Vec::new();
-        let mut stale: Vec<String> = Vec::new();
+        let mut on_server = BTreeSet::new();
+        let mut stale = BTreeSet::new();
         let mut after: Option<String> = None;
         loop {
             let path = match &after {
@@ -170,7 +163,12 @@ impl<A: DeviceApi, S: KeyStore, C: Clock> DeviceClient<A, S, C> {
             let page: wire::ZoneList = parse(&self.authed(Method::Get, &path, None).await?.body)?;
             let check = engine.check_zones(&page);
             stale.extend(check.stale);
-            on_server.extend(page.zones.iter().map(|z| (z.zone.clone(), z.deleted)));
+            on_server.extend(
+                page.zones
+                    .into_iter()
+                    .filter(|z| !z.deleted)
+                    .map(|z| z.zone),
+            );
             match check.next {
                 Some(next) => after = Some(next),
                 None => break,
@@ -178,37 +176,46 @@ impl<A: DeviceApi, S: KeyStore, C: Clock> DeviceClient<A, S, C> {
         }
 
         // Zones with local changes, and zones made here that the server does not have yet.
-        let mut work: Vec<String> = stale;
-        for zone in engine.zones().map(str::to_owned).collect::<Vec<_>>() {
-            if engine.has_pending(&zone) && !work.contains(&zone) {
-                work.push(zone);
+        let mut work = stale.clone();
+        for zone in engine.zones() {
+            if engine.has_pending(zone)
+                || engine.sending_keys(zone)
+                || engine.has_unreported_changes(zone)
+            {
+                work.insert(zone.to_owned());
             }
         }
-        work.sort();
         for zone in work {
-            let exists = on_server
-                .iter()
-                .any(|(name, deleted)| *name == zone && !deleted);
-            if !exists && engine.has_pending(&zone) {
-                self.make_zone(engine, &zone, &devices).await?;
+            if !on_server.contains(&zone) && engine.has_pending(&zone) {
+                self.make_zone(engine, &zone).await?;
             }
-            report.zones.push(self.sync_zone(engine, &zone).await?);
+            if engine.sending_keys(&zone) {
+                self.send_keys(engine, &zone, &devices).await?;
+            }
+            if stale.contains(&zone) || engine.has_pending(&zone) {
+                report
+                    .zones
+                    .push(self.sync_zone_inner(engine, &zone).await?);
+            } else {
+                report.zones.push(ZoneReport {
+                    zone,
+                    ..ZoneReport::default()
+                });
+            }
+        }
+        for zone in &mut report.zones {
+            zone.applied = engine.take_applied(&zone.zone);
         }
         Ok(report)
     }
 
-    /// Makes a zone on the server and, if this device has no key for it, a key; then hands the
-    /// key to the account's other trusted devices.
-    async fn make_zone(
-        &self,
-        engine: &mut Engine,
-        zone: &str,
-        devices: &wire::DeviceList,
-    ) -> Result<(), DeviceError> {
+    /// Makes a zone on the server and, if this device has no key for it, a key. Track delivery
+    /// until every envelope batch succeeds, even across a restart.
+    async fn make_zone(&self, engine: &mut Engine, zone: &str) -> Result<(), DeviceError> {
         self.authed(Method::Put, &format!("/v1/zones/{}", segment(zone)), None)
             .await?;
         engine.create_zone_key(zone).map_err(engine_error)?;
-        self.send_keys(engine, zone, devices).await
+        engine.set_sending_keys(zone, true).map_err(engine_error)
     }
 
     /// Seals every key of `zone` to each trusted device of the account that this device
@@ -228,11 +235,21 @@ impl<A: DeviceApi, S: KeyStore, C: Clock> DeviceClient<A, S, C> {
             self.authed(Method::Post, "/v1/keychain/envelopes", Some(body))
                 .await?;
         }
-        Ok(())
+        engine.set_sending_keys(zone, false).map_err(engine_error)
     }
 
     /// Pulls, then pushes, one zone.
     pub async fn sync_zone(
+        &self,
+        engine: &mut Engine,
+        zone: &str,
+    ) -> Result<ZoneReport, DeviceError> {
+        let mut report = self.sync_zone_inner(engine, zone).await?;
+        report.applied = engine.take_applied(zone);
+        Ok(report)
+    }
+
+    async fn sync_zone_inner(
         &self,
         engine: &mut Engine,
         zone: &str,
@@ -242,7 +259,7 @@ impl<A: DeviceApi, S: KeyStore, C: Clock> DeviceClient<A, S, C> {
             ..ZoneReport::default()
         };
         for _ in 0..MAX_RESTARTS {
-            self.pull(engine, zone, &mut report.applied).await?;
+            self.pull(engine, zone).await?;
             match self.push(engine, zone, &mut report).await {
                 Ok(false) => return Ok(report),
                 // An upload was told the token is too old: the zone starts again, then goes up.
@@ -260,15 +277,14 @@ impl<A: DeviceApi, S: KeyStore, C: Clock> DeviceClient<A, S, C> {
         })
     }
 
-    async fn pull(
-        &self,
-        engine: &mut Engine,
-        zone: &str,
-        applied: &mut Applied,
-    ) -> Result<(), DeviceError> {
+    async fn pull(&self, engine: &mut Engine, zone: &str) -> Result<(), DeviceError> {
         let mut restarts = 0;
+        let mut replacement = false;
         loop {
-            let since = engine.token(zone).map(str::to_owned);
+            let since = engine
+                .token(zone)
+                .filter(|_| !replacement)
+                .map(str::to_owned);
             let mut path = format!("/v1/zones/{}/changes?limit=200", segment(zone));
             if let Some(token) = &since {
                 path.push_str(&format!("&since={}", segment(token)));
@@ -276,6 +292,15 @@ impl<A: DeviceApi, S: KeyStore, C: Clock> DeviceClient<A, S, C> {
             let response = self.authed_raw(Method::Get, &path, None).await?;
             match response.status {
                 200 => {}
+                400 if since.is_some()
+                    && restarts < MAX_RESTARTS
+                    && matches!(failure(&response), DeviceError::Server { code, .. } if code == "invalid_change_token") =>
+                {
+                    restarts += 1;
+                    replacement = true;
+                    continue;
+                }
+                _ if replacement => return Err(failure(&response)),
                 // The server purged history this device has not seen: fetch from the start.
                 410 => {
                     restarts += 1;
@@ -290,12 +315,21 @@ impl<A: DeviceApi, S: KeyStore, C: Clock> DeviceClient<A, S, C> {
                 _ => return Err(failure(&response)),
             }
             let changes: wire::ZoneChanges = parse(&response.body)?;
+            if replacement {
+                let retired = engine
+                    .replace_zone(zone, self.now_millis())
+                    .map_err(engine_error)?;
+                engine
+                    .remember_applied(zone, retired)
+                    .map_err(engine_error)?;
+                replacement = false;
+            }
             // `apply_changes_from` also serves the pages of a fetch that starts again.
             let page = engine
                 .apply_changes_from(zone, since.as_deref(), &changes, self.now_millis())
                 .map_err(engine_error)?;
             let more = changes.more;
-            merge(applied, page);
+            engine.remember_applied(zone, page).map_err(engine_error)?;
             if !more {
                 return Ok(());
             }
@@ -336,7 +370,9 @@ impl<A: DeviceApi, S: KeyStore, C: Clock> DeviceClient<A, S, C> {
                 let applied = engine
                     .upload_conflicted(zone, &conflict, self.now_millis())
                     .map_err(engine_error)?;
-                merge(&mut report.applied, applied);
+                engine
+                    .remember_applied(zone, applied)
+                    .map_err(engine_error)?;
                 conflicts += 1;
                 // Something keeps changing the same records: stop. Everything stays staged and
                 // the next pass tries again.

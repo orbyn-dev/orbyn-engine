@@ -243,6 +243,8 @@ struct InFlight {
 
 #[derive(Clone, Debug, Default)]
 struct ZoneState {
+    pending_applied: Applied,
+    sending_keys: bool,
     /// Never overwritten: a key id, once known, keeps its key.
     keys: BTreeMap<KeyId, SymmetricKey>,
     /// The key new records are sealed with: the first key accepted, then each
@@ -415,6 +417,10 @@ pub struct Snapshot {
 /// `Debug` prints counts only, never a key or a record.
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ZoneSnapshot {
+    #[serde(default)]
+    pending_applied: Applied,
+    #[serde(default)]
+    sending_keys: bool,
     /// Key id to key, both base64url.
     pub keys: BTreeMap<String, String>,
     pub current: Option<String>,
