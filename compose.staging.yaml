@@ -79,6 +79,7 @@ services:
       ORBYN_LOG: info
       # Optional private internal listener (e.g. 0.0.0.0:8081) for sibling services on `internal`.
       # Never published on a host port.
+      ORBYN_COMPUTE_WEB_REDIRECT_URI: ${ORBYN_COMPUTE_WEB_REDIRECT_URI:-}
       ORBYN_INTERNAL_ADDR: ${ORBYN_INTERNAL_ADDR:-}
       ORBYN_INTERNAL_TOKEN: ${ORBYN_INTERNAL_TOKEN:-}
     ports:

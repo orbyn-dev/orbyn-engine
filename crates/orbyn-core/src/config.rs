@@ -75,6 +75,7 @@ pub struct Config {
     pub internal_bind: Option<SocketAddr>,
     /// Optional shared bearer secret checked on `internal_bind` (`ORBYN_INTERNAL_TOKEN`).
     pub internal_token: Option<String>,
+    pub compute_web: Option<crate::accounts::oauth::WebClient>,
 }
 
 /// How to reach the key service's internal API over mutual TLS.
@@ -146,6 +147,10 @@ pub enum ConfigError {
     InvalidInternalBind,
     #[error("ORBYN_INTERNAL_TOKEN is set, but ORBYN_INTERNAL_ADDR isn't")]
     InternalTokenWithoutAddr,
+    #[error(
+        "ORBYN_COMPUTE_WEB_REDIRECT_URI requires matching environment, Account URL, allowed origins and authenticated internal listener"
+    )]
+    InvalidComputeWeb,
     #[error("ORBYN_PURGE_AFTER_DAYS is not a whole number of days from 1 to 3650")]
     InvalidRetention,
     #[error("ORBYN_MAX_UPLOADS_IN_FLIGHT is not a whole number from 1 to 1000")]
@@ -397,7 +402,26 @@ impl Config {
         if internal_token.is_some() && internal_bind.is_none() {
             return Err(ConfigError::InternalTokenWithoutAddr);
         }
+        let compute_web = if let Some(redirect) = optional("ORBYN_COMPUTE_WEB_REDIRECT_URI") {
+            let registered = crate::accounts::oauth::WebClient::registered(
+                &optional("ORBYN_ENV").unwrap_or_default(),
+                account_url.as_deref().unwrap_or_default(),
+                &redirect,
+            )
+            .ok_or(ConfigError::InvalidComputeWeb)?;
+            if internal_token.is_none()
+                || ![registered.account_origin, registered.compute_origin()]
+                    .iter()
+                    .all(|origin| allowed_origins.iter().any(|value| value == origin))
+            {
+                return Err(ConfigError::InvalidComputeWeb);
+            }
+            Some(registered)
+        } else {
+            None
+        };
         Ok(Self {
+            compute_web,
             database_url,
             bind,
             allowed_origins,
@@ -432,6 +456,45 @@ mod tests {
             .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
             .collect();
         move |name| map.get(name).cloned()
+    }
+
+    #[test]
+    fn compute_web_requires_exact_environment_and_authenticated_internal_listener() {
+        let settings = [
+            ("DATABASE_URL", "postgres://x"),
+            ("ORBYN_ENV", "production"),
+            ("ORBYN_ACCOUNT_URL", "https://account.orbyn.dev"),
+            (
+                "ORBYN_COMPUTE_WEB_REDIRECT_URI",
+                "https://compute.orbyn.dev/",
+            ),
+            (
+                "ORBYN_ALLOWED_ORIGINS",
+                "https://account.orbyn.dev,https://compute.orbyn.dev",
+            ),
+            ("ORBYN_INTERNAL_ADDR", "127.0.0.1:8081"),
+            ("ORBYN_INTERNAL_TOKEN", "private"),
+        ];
+        assert!(
+            Config::from_lookup(lookup(&settings))
+                .expect("valid registration")
+                .compute_web
+                .is_some()
+        );
+        for (index, value) in [
+            (1, "staging"),
+            (2, "https://account-staging.orbyn.dev"),
+            (3, "https://compute.orbyn.dev/#"),
+            (4, "https://account.orbyn.dev"),
+            (6, ""),
+        ] {
+            let mut bad = settings;
+            bad[index].1 = value;
+            assert_eq!(
+                Config::from_lookup(lookup(&bad)).err(),
+                Some(ConfigError::InvalidComputeWeb)
+            );
+        }
     }
 
     #[test]

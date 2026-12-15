@@ -234,3 +234,15 @@ curl -sS -i \
 docker compose --env-file .env.staging -f compose.staging.yaml ps
 docker compose --env-file .env.staging -f compose.staging.yaml logs -f server worker
 ```
+
+## Compute Web sign-in
+
+Apply Engine migrations and deploy compatible Account and Compute services before enabling this integration. In the **server** environment, set the exact pair below. The final slash on the callback is required. The local Compose profile uses staging mode.
+
+| `ORBYN_ENV` | `ORBYN_ACCOUNT_URL` | `ORBYN_COMPUTE_WEB_REDIRECT_URI` |
+| --- | --- | --- |
+| staging, local | `http://127.0.0.1:5174` | `http://127.0.0.1:19090/` |
+| staging, hosted | `https://account-staging.orbyn.dev` | `https://compute-staging.orbyn.dev/` |
+| production | `https://account.orbyn.dev` | `https://compute.orbyn.dev/` |
+
+Include both browser origins without trailing slashes in `ORBYN_ALLOWED_ORIGINS`. Require the [private listener](staging.md#private-internal-listener-orbyn-compute) with `ORBYN_INTERNAL_ADDR` and a nonempty `ORBYN_INTERNAL_TOKEN` shared only with Hub. Do not publish its port. The local and staging Compose files pass the callback through to the server. Recreate the server and check the [authorization flow](architecture.md#compute-web-authorization) from a trusted device. The dashboard must lose access after Account signs out. Clear the callback and recreate the server to disable authorization and grant checks. Allow outstanding grants to expire before reenabling after an incident.
