@@ -184,6 +184,7 @@ impl Accounts {
             "signup-code"
         };
         let matches: bool = self
+            .secrets
             .signup_code(label, &email, &salt)
             .as_bytes()
             .ct_eq(code.as_bytes())
