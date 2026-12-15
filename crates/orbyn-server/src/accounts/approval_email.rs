@@ -18,11 +18,24 @@ pub(super) async fn send(
     State(state): State<AppState>,
     Authed(session): Authed,
     Body(body): Body<Send>,
-) -> Answer<StatusCode> {
-    service(&state)?
+) -> Answer<Response> {
+    let reference = service(&state)?
         .send_approval_email(&session, &body.method)
         .await?;
-    Ok(StatusCode::NO_CONTENT)
+    let mut response = StatusCode::NO_CONTENT.into_response();
+    response.headers_mut().insert(
+        "cache-control",
+        axum::http::HeaderValue::from_static("no-store"),
+    );
+    if let Some(reference) = reference {
+        let mut value = axum::http::HeaderValue::from_str(reference.expose())
+            .map_err(|_| Failure::Unavailable)?;
+        value.set_sensitive(true);
+        response
+            .headers_mut()
+            .insert("x-orbyn-support-reference", value);
+    }
+    Ok(response)
 }
 
 pub(super) async fn verify(

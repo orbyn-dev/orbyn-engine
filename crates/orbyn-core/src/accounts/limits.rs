@@ -413,7 +413,9 @@ fn lock_key(action: &str, subject: &[u8; 32]) -> i64 {
 /// it on a schedule.
 pub async fn prune(pool: &PgPool) -> Result<u64, sqlx::Error> {
     const BATCH: u64 = 5000;
-    const STATEMENTS: [&str; 6] = [
+    const STATEMENTS: [&str; 7] = [
+        "DELETE FROM device_support_references WHERE digest IN (
+             SELECT digest FROM device_support_references WHERE expires_at <= now() LIMIT 5000)",
         "DELETE FROM auth_attempts WHERE id IN (
              SELECT id FROM auth_attempts WHERE at < now() - interval '1 day' LIMIT 5000)",
         "DELETE FROM login_states WHERE id IN (

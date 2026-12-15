@@ -2,6 +2,9 @@
 use super::*;
 
 impl Sender for Smtp {
+    fn handoff(&self) -> Option<orbyn_core::mail::Handoff> {
+        Some(orbyn_core::mail::Handoff::RelayAccepted)
+    }
     fn send<'a>(&'a self, mail: &'a Mail) -> SendFuture<'a> {
         Box::pin(async move {
             // An address that cannot be parsed will not parse later either.

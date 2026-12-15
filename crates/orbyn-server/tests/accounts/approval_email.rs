@@ -362,3 +362,6 @@ async fn signup_dispatch_checks_the_live_code_and_allows_resending_same_code() {
     assert_eq!(s.verify(&id, &code).await.0, StatusCode::CREATED);
     assert_eq!(mail_counts(&s, &address).await, (2, 0));
 }
+
+#[path = "approval_email/support.rs"]
+mod support;

@@ -311,8 +311,17 @@ pub struct SendError {
 
 pub type SendFuture<'a> = Pin<Box<dyn Future<Output = Result<(), SendError>> + Send + 'a>>;
 
+/// Evidence available only after successful submission to a specific sender.
+pub enum Handoff {
+    RelayAccepted,
+    LogOnly,
+}
+
 /// Sends one message.
 pub trait Sender: Send + Sync {
+    fn handoff(&self) -> Option<Handoff> {
+        None
+    }
     fn send<'a>(&'a self, mail: &'a Mail) -> SendFuture<'a>;
 }
 
@@ -334,6 +343,9 @@ fn log_not_sent(kind: &str, account: Option<Uuid>) {
 pub struct LogOnly;
 
 impl Sender for LogOnly {
+    fn handoff(&self) -> Option<Handoff> {
+        Some(Handoff::LogOnly)
+    }
     fn send<'a>(&'a self, mail: &'a Mail) -> SendFuture<'a> {
         Box::pin(async move {
             log_not_sent(mail.kind.as_str(), mail.account);
@@ -365,6 +377,9 @@ pub fn staging_code_line(code: &str, to: &str) -> String {
 pub struct LogCodes;
 
 impl Sender for LogCodes {
+    fn handoff(&self) -> Option<Handoff> {
+        Some(Handoff::LogOnly)
+    }
     fn send<'a>(&'a self, mail: &'a Mail) -> SendFuture<'a> {
         Box::pin(async move {
             match (&mail.kind, &mail.code) {

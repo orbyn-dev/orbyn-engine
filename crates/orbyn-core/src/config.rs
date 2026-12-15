@@ -57,6 +57,7 @@ pub struct Config {
     /// The address email is sent from. Required with `smtp_url`.
     pub mail_from: Option<String>,
     pub environment: Option<String>,
+    pub support_environment: Option<&'static str>,
     /// Where the account site is served (`ORBYN_ACCOUNT_URL`, `https://` or a localhost address):
     /// the deletion email's cancel link points to `<url>/cancel-deletion#<token>`. Until the account
     /// site exists it is the planner, which serves that page. Without it the email carries the
@@ -180,6 +181,8 @@ pub enum ConfigError {
     InvalidAccountUrl,
     #[error("ORBYN_ACCOUNT_URL must match ORBYN_ENV for hosted Orbyn Account")]
     AccountEnvironmentMismatch,
+    #[error("ORBYN_SUPPORT_REFERENCES requires 0 or 1 and an explicit ORBYN_ENV when enabled")]
+    InvalidSupportEnvironment,
     #[error("ORBYN_SIGNUP can only be `invite` or `open`")]
     InvalidSignup,
     // TODO-design: plain text in the shape of the other settings' messages, not yet drawn.
@@ -440,7 +443,17 @@ impl Config {
                 return Err(ConfigError::AccountEnvironmentMismatch);
             }
         }
+        let support_environment = match (
+            optional("ORBYN_SUPPORT_REFERENCES").as_deref(),
+            environment.as_deref(),
+        ) {
+            (None | Some("0"), _) => None,
+            (Some("1"), Some("staging")) => Some("staging"),
+            (Some("1"), Some("production")) => Some("production"),
+            _ => return Err(ConfigError::InvalidSupportEnvironment),
+        };
         Ok(Self {
+            support_environment,
             compute_web,
             database_url,
             bind,
@@ -514,6 +527,32 @@ mod tests {
             assert_eq!(
                 Config::from_lookup(lookup(&bad)).err(),
                 Some(ConfigError::InvalidComputeWeb)
+            );
+        }
+    }
+
+    #[test]
+    fn support_is_opt_in_and_requires_known_environment() {
+        for (flag, env, expected) in [
+            ("", "", Ok(None)),
+            ("0", "staging", Ok(None)),
+            ("1", "staging", Ok(Some("staging"))),
+            ("1", "production", Ok(Some("production"))),
+            ("1", "", Err(ConfigError::InvalidSupportEnvironment)),
+            (
+                "true",
+                "staging",
+                Err(ConfigError::InvalidSupportEnvironment),
+            ),
+        ] {
+            assert_eq!(
+                Config::from_lookup(lookup(&[
+                    ("DATABASE_URL", "postgres://x"),
+                    ("ORBYN_ENV", env),
+                    ("ORBYN_SUPPORT_REFERENCES", flag)
+                ]))
+                .map(|c| c.support_environment),
+                expected
             );
         }
     }

@@ -198,7 +198,8 @@ pub fn router(state: AppState, allowed_origins: &[String]) -> Router {
     let cors = CorsLayer::new()
         .allow_origin(origins)
         .allow_methods([Method::GET, Method::POST, Method::PUT, Method::DELETE])
-        .allow_headers([header::CONTENT_TYPE, header::AUTHORIZATION]);
+        .allow_headers([header::CONTENT_TYPE, header::AUTHORIZATION])
+        .expose_headers([HeaderName::from_static("x-orbyn-support-reference")]);
     Router::new()
         .route("/health", get(health))
         .route("/ready", get(ready))

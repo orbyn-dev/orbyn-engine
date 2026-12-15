@@ -103,7 +103,26 @@ pub(super) async fn deliver_checked(
         }
     }
     match sender.send(&mail).await {
-        Ok(()) => Delivery::Sent,
+        Ok(()) => {
+            if matches!(parsed, Kind::ApprovalLink | Kind::ApprovalCode)
+                && let (Some(pool), Some(handoff)) = (pool, sender.handoff())
+            {
+                let event = match handoff {
+                    Handoff::RelayAccepted => "relay_accepted",
+                    Handoff::LogOnly => "log_only",
+                };
+                // A recording failure after SMTP must not trigger duplicate delivery.
+                let _ = sqlx::query(
+                    "UPDATE device_support_references SET handoff=$2,handoff_at=clock_timestamp()
+                    WHERE request_id=$1 AND handoff IS NULL AND expires_at>clock_timestamp()",
+                )
+                .bind(job.id)
+                .bind(event)
+                .execute(pool)
+                .await;
+            }
+            Delivery::Sent
+        }
         // Whatever a sender says, the address is taken out of it before it is logged or stored.
         Err(error) if error.permanent => Delivery::GiveUp(scrub_for(&error.reason, &mail.to)),
         Err(error) => Delivery::Retry(scrub_for(&error.reason, &mail.to)),

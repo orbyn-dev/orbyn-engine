@@ -12,6 +12,7 @@ second factor, invites, limits, deletion and push tokens.
 | `login` | The OPAQUE sign-in exchange, sessions and trusted-device checks |
 | `access` | Live account sessions and revocation of individual linked-app grants |
 | `oauth` | First-party Compute Web registration, S256 authorization codes and scoped grants |
+| `support` | Optional short-lived support references and redacted device request evidence |
 | `sessions` | Session tokens, revocation and read-only session verification (`check_session_with_device`) without extending expiry |
 | `devices` | Device registration, the device list and approvals |
 | `device_app` | Signed device app label (`planner`, `engineering`, `compute`) parsing and validation |

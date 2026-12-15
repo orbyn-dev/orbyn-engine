@@ -225,6 +225,9 @@ async fn serve(config: Config) -> Result<(), String> {
             if let Some(url) = &config.account_url {
                 accounts = accounts.with_account_url(url);
             }
+            if let Some(environment) = config.support_environment {
+                accounts = accounts.with_support_references(environment);
+            }
             state = state.with_accounts(accounts);
             let hub = orbyn_store::Hub::start(db.pool().clone());
             let mut store = orbyn_store::Store::new(db.pool().clone(), hub);
